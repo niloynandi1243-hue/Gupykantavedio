@@ -62,9 +62,30 @@ const ALLOWED_SCENES = new Set([
   'clock_time',
   'flying_birds',
   'rainbow_meadow',
+  'vet_clinic',
+  'microscope_cell',
+  'bacteria_virus',
+  'vaccine_immune',
+  'animal_anatomy',
+  'livestock_farm',
+  'poultry_farm',
+  'dna_genetics',
+  'science_lab',
+  'diagram_board',
 ]);
-const ALLOWED_CHARS = new Set(['rafi', 'mina', 'dadu']);
-const ALLOWED_SPEAKERS = new Set(['narrator', 'rafi', 'mina', 'dadu']);
+const ALLOWED_CHARS = new Set(['rafi', 'mina', 'dadu', 'vet']);
+const ALLOWED_SPEAKERS = new Set(['narrator', 'rafi', 'mina', 'dadu', 'vet']);
+const ALLOWED_SHOTS = new Set(['wide', 'medium', 'closeup']);
+const ALLOWED_SFX = new Set([
+  'none',
+  'rain',
+  'thunder',
+  'heartbeat',
+  'celebration',
+  'reveal',
+  'science_blip',
+  'flashback',
+]);
 const ALLOWED_EMOTIONS = new Set([
   'calm',
   'happy',
@@ -267,56 +288,83 @@ async function startServer() {
       return;
     }
 
+    const explainerMode = Boolean(req.body?.explainerMode);
     const numbered = lines.map((line: string, i: number) => `${i}: ${line}`).join('\n');
 
-    const systemInstruction = `You are a master Bangladeshi Bengali animated story director and voice-acting coach.
-For each numbered line in the story, choose:
-- index: the line number (0..N-1)
-- sceneId: the single best cartoon scene ID from: river, paddy, sunrise, night_sky, rain_sad, celebration, lanterns, road_walk, study_desk, hearts, flag, village_hut, success_door, friends, monsoon_storm, garden_flowers, mountain_peak, city_street, ocean_beach, forest_birds, classroom, train_journey, tea_stall, village_fair, campfire, clock_time, flying_birds, rainbow_meadow
-- characterId: which main character fits the visual scene:
-  - rafi (young boy/student/brother/young man)
-  - mina (girl/woman/mother/sister/female student)
-  - dadu (elder/grandfather/father/teacher/farmer/wise man)
-- speaker: who should speak this line:
-  - narrator (for general descriptive narration)
-  - rafi / mina / dadu (when the line is clearly spoken dialogue in quotes or direct speech by that character)
-- emotion: pick the dominant emotional tone:
-  - calm, happy, sad, regret, excited, love, suspense, inspire
-- style: a concise 8-16 word ENGLISH voice-acting direction telling a Bengali TTS voice actor *how* to deliver this exact line — include pacing, breath, warmth, sighs, regret (আক্ষেপ), sorrow/tears, joy, wonder, or dramatic emphasis. Match Bangladeshi Bengali storytelling naturally.`;
+    const systemInstruction = `You are a master Bangladeshi Bengali animated story director, science/veterinary (DVM) visual educator, and voice-acting coach.
+${explainerMode ? 'EXPLAINER MODE IS ON: Make complex science, biology, agriculture, and veterinary medicine (DVM) topics crystal clear and easy for everyone to understand. Prefer the "vet" character (Dr. Kanto, a DVM doctor in a white lab coat), educational science scenes (vet_clinic, microscope_cell, bacteria_virus, vaccine_immune, animal_anatomy, livestock_farm, poultry_farm, dna_genetics, science_lab, diagram_board), crisp friendly teacher voice-acting, and short Bengali keyTerm callouts!' : ''}
+First create "hookText": a short, gripping 5-9 word Bengali curiosity hook question/line for the first 3 seconds of Facebook/YouTube Reels (e.g., "জানেন কি ভ্যাকসিন শরীরে কীভাবে কাজ করে?").
+Then for each numbered line return an item in "directions" with:
+- index: line number (0..N-1)
+- sceneId: best scene ID from: river, paddy, sunrise, night_sky, rain_sad, celebration, lanterns, road_walk, study_desk, hearts, flag, village_hut, success_door, friends, monsoon_storm, garden_flowers, mountain_peak, city_street, ocean_beach, forest_birds, classroom, train_journey, tea_stall, village_fair, campfire, clock_time, flying_birds, rainbow_meadow, vet_clinic, microscope_cell, bacteria_virus, vaccine_immune, animal_anatomy, livestock_farm, poultry_farm, dna_genetics, science_lab, diagram_board
+- characterId: rafi (young boy/student), mina (girl/woman/mother), dadu (elder/farmer/grandfather), or vet (DVM doctor/science teacher with white coat & stethoscope)
+- speaker: narrator, rafi, mina, dadu, or vet
+- emotion: calm, happy, sad, regret, excited, love, suspense, or inspire
+- shot: camera framing — wide (landscapes/establishing), medium (general action/science), or closeup (emotional lines, twists, quotes)
+- sfx: best sound effect — none, rain, thunder, heartbeat, celebration, reveal, science_blip, or flashback
+- keyTerm: if the line teaches a science/veterinary/important concept, write a short 2-5 word Bengali takeaway badge (e.g., "অ্যান্টিবডি = শরীরের সৈনিক" or "ধাপ ১: প্রতিরোধ"). Empty string otherwise.
+- style: concise 8-16 word ENGLISH voice-acting direction describing pacing, breath, warmth, sighs, regret (আক্ষেপ), sorrow, joy, suspense whisper, or clear teacher emphasis.`;
 
     try {
       const interaction = await withRetry(() =>
         ai.interactions.create({
-          model: 'gemini-helium',
-          input: `Analyze these Bengali story lines and return the direction JSON array:\n\n${numbered}`,
+          model: 'gemini-3.5-flash-lite',
+          input: `Analyze these Bengali lines and return the JSON object with hookText and directions:\n\n${numbered}`,
           system_instruction: systemInstruction,
           generation_config: { thinking_level: 'low' },
           response_format: {
             type: 'text',
             mime_type: 'application/json',
             schema: {
-              type: 'array',
-              items: {
-                type: 'object',
-                properties: {
-                  index: { type: 'integer' },
-                  sceneId: { type: 'string' },
-                  characterId: { type: 'string' },
-                  speaker: { type: 'string' },
-                  emotion: { type: 'string' },
-                  style: { type: 'string' },
+              type: 'object',
+              properties: {
+                hookText: { type: 'string' },
+                directions: {
+                  type: 'array',
+                  items: {
+                    type: 'object',
+                    properties: {
+                      index: { type: 'integer' },
+                      sceneId: { type: 'string' },
+                      characterId: { type: 'string' },
+                      speaker: { type: 'string' },
+                      emotion: { type: 'string' },
+                      shot: { type: 'string' },
+                      sfx: { type: 'string' },
+                      keyTerm: { type: 'string' },
+                      style: { type: 'string' },
+                    },
+                    required: [
+                      'index',
+                      'sceneId',
+                      'characterId',
+                      'speaker',
+                      'emotion',
+                      'shot',
+                      'sfx',
+                      'style',
+                    ],
+                  },
                 },
-                required: ['index', 'sceneId', 'characterId', 'speaker', 'emotion', 'style'],
               },
+              required: ['hookText', 'directions'],
             },
           },
           store: false,
         })
       );
 
-      const rawJson = interaction.output_text?.trim() || '[]';
-      const parsed = JSON.parse(rawJson);
-      const arr = Array.isArray(parsed) ? parsed : [];
+      const rawJson = interaction.output_text?.trim() || '{}';
+      const parsed = JSON.parse(rawJson) as Record<string, unknown> | unknown[];
+      const hookText =
+        parsed && !Array.isArray(parsed) && typeof parsed.hookText === 'string'
+          ? sanitizeText(parsed.hookText).slice(0, 90)
+          : '';
+      const arr = Array.isArray(parsed)
+        ? parsed
+        : parsed && Array.isArray(parsed.directions)
+        ? parsed.directions
+        : [];
 
       const directions = arr
         .filter((d): d is Record<string, unknown> => Boolean(d && typeof d === 'object'))
@@ -326,10 +374,16 @@ For each numbered line in the story, choose:
               ? Math.floor(d.index)
               : fallbackIdx;
           const sceneId =
-            typeof d.sceneId === 'string' && ALLOWED_SCENES.has(d.sceneId) ? d.sceneId : 'sunrise';
+            typeof d.sceneId === 'string' && ALLOWED_SCENES.has(d.sceneId)
+              ? d.sceneId
+              : explainerMode
+              ? 'diagram_board'
+              : 'sunrise';
           const characterId =
             typeof d.characterId === 'string' && ALLOWED_CHARS.has(d.characterId)
               ? d.characterId
+              : explainerMode
+              ? 'vet'
               : 'rafi';
           const speaker =
             typeof d.speaker === 'string' && ALLOWED_SPEAKERS.has(d.speaker)
@@ -337,15 +391,21 @@ For each numbered line in the story, choose:
               : 'narrator';
           const emotion =
             typeof d.emotion === 'string' && ALLOWED_EMOTIONS.has(d.emotion) ? d.emotion : 'calm';
+          const shot =
+            typeof d.shot === 'string' && ALLOWED_SHOTS.has(d.shot) ? d.shot : 'medium';
+          const sfx =
+            typeof d.sfx === 'string' && ALLOWED_SFX.has(d.sfx) ? d.sfx : 'none';
+          const keyTerm =
+            typeof d.keyTerm === 'string' ? sanitizeText(d.keyTerm).slice(0, 56) : '';
           const style =
             typeof d.style === 'string' && d.style.trim().length > 0
               ? sanitizeText(d.style).slice(0, 160)
               : 'Warm, expressive Bangladeshi Bengali storyteller with clear natural pauses.';
-          return { index: idx, sceneId, characterId, speaker, emotion, style };
+          return { index: idx, sceneId, characterId, speaker, emotion, shot, sfx, keyTerm, style };
         })
         .slice(0, lines.length);
 
-      res.json({ directions });
+      res.json({ hookText, directions });
     } catch (err) {
       const status = extractStatusCode(err);
       console.error('[Analyze error]', err instanceof Error ? err.message : String(err));
@@ -426,6 +486,7 @@ For each numbered line in the story, choose:
           rafi: 'Puck',
           mina: 'Zephyr',
           dadu: 'Charon',
+          vet: 'Fenrir',
         };
         if (req.body?.speakerVoices && typeof req.body.speakerVoices === 'object') {
           const custom = req.body.speakerVoices as Record<string, unknown>;

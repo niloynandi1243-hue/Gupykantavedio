@@ -216,6 +216,17 @@ const CHAR_KEYWORDS: Record<CharacterId, string[]> = {
     'কৃষক',
     'মুরুব্বি',
   ],
+  vet: [
+    'ডাক্তার',
+    'ভেটেরিনারি',
+    'dvm',
+    'DVM',
+    'চিকিৎসক',
+    'বিজ্ঞানী',
+    'গবেষক',
+    'ডাঃ',
+    'অধ্যাপক',
+  ],
   rafi: ['রাফি', 'ছেলে', 'ভাই', 'ছাত্র', 'তরুণ', 'যুবক', 'খোকা'],
 };
 
@@ -234,7 +245,7 @@ function matchesWord(words: string[], keyword: string): boolean {
  */
 export function detectCharacterForLine(text: string, fallback: CharacterId): CharacterId {
   const words = text.split(BN_WORD_SPLIT).filter(Boolean);
-  for (const id of ['mina', 'dadu', 'rafi'] as CharacterId[]) {
+  for (const id of ['vet', 'mina', 'dadu', 'rafi'] as CharacterId[]) {
     for (const kw of CHAR_KEYWORDS[id]) {
       if (matchesWord(words, kw)) {
         return id;
@@ -584,6 +595,9 @@ export function buildStoryTimeline(
     speaker: NonNullable<StoryLine['speaker']>;
     emotion: NonNullable<StoryLine['emotion']>;
     style: string;
+    shot?: StoryLine['shot'];
+    sfx?: StoryLine['sfx'];
+    keyTerm?: string;
   }>
 ): StoryLine[] {
   if (lines.length === 0) return [];
@@ -651,6 +665,19 @@ export function buildStoryTimeline(
   const assigned = assignScenesToLines(lines);
   const keyCounts = new Map<string, number>();
 
+  const inferSfx = (sceneId: StoryLine['sceneId']): NonNullable<StoryLine['sfx']> => {
+    if (sceneId === 'rain_sad') return 'rain';
+    if (sceneId === 'monsoon_storm') return 'thunder';
+    if (sceneId === 'celebration') return 'celebration';
+    if (sceneId === 'success_door') return 'reveal';
+    if (sceneId === 'animal_anatomy' || sceneId === 'vet_clinic') return 'heartbeat';
+    if (sceneId === 'microscope_cell' || sceneId === 'dna_genetics' || sceneId === 'science_lab' || sceneId === 'vaccine_immune' || sceneId === 'diagram_board') {
+      return 'science_blip';
+    }
+    if (sceneId === 'clock_time' || sceneId === 'lanterns') return 'flashback';
+    return 'none';
+  };
+
   return lines.map((text, idx) => {
     const baseKey = makeLineOverrideKey(text);
     const occ = keyCounts.get(baseKey) ?? 0;
@@ -660,6 +687,16 @@ export function buildStoryTimeline(
     const aiDir = aiDirections?.[key];
     const overrideScene = sceneOverrides?.[key] ?? sceneOverrides?.[String(idx)];
     const overrideChar = characterOverrides?.[key] ?? characterOverrides?.[String(idx)];
+    const resolvedScene = overrideScene ?? aiDir?.sceneId ?? assigned[idx].sceneId;
+    const inferredShot: StoryLine['shot'] =
+      aiDir?.shot ??
+      (dialogueText
+        ? 'closeup'
+        : idx % 3 === 0
+        ? 'wide'
+        : idx % 3 === 1
+        ? 'medium'
+        : 'closeup');
 
     return {
       id: idx,
@@ -667,7 +704,7 @@ export function buildStoryTimeline(
       text,
       start: boundaries[idx],
       end: boundaries[idx + 1],
-      sceneId: overrideScene ?? aiDir?.sceneId ?? assigned[idx].sceneId,
+      sceneId: resolvedScene,
       characterId: overrideChar ?? aiDir?.characterId ?? detectCharacterForLine(text, defaultCharacterId),
       matchedKeyword: overrideScene || aiDir ? undefined : assigned[idx].matchedKeyword,
       hasDialogue: Boolean(dialogueText),
@@ -675,6 +712,9 @@ export function buildStoryTimeline(
       emotion: aiDir?.emotion,
       speaker: aiDir?.speaker,
       voiceStyle: aiDir?.style,
+      shot: inferredShot,
+      sfx: aiDir?.sfx && aiDir.sfx !== 'none' ? aiDir.sfx : inferSfx(resolvedScene),
+      keyTerm: aiDir?.keyTerm || undefined,
     };
   });
 }
@@ -692,6 +732,15 @@ export function buildExportSegments(totalDuration: number): ExportSegment[] {
       end: totalDuration,
     },
   ];
+
+  if (totalDuration > 45) {
+    segments.push({
+      id: 'highlight-30s',
+      label: `হাইলাইট শর্ট (প্রথম ৩০ সেকেন্ড)`,
+      start: 0,
+      end: Math.min(totalDuration, 30),
+    });
+  }
 
   if (totalDuration > 240) {
     const chunkSec = 300; // 5-minute safe chunks

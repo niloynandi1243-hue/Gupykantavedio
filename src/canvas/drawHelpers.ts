@@ -8,7 +8,11 @@ export type CharacterPose =
   | 'sad'
   | 'sit'
   | 'read'
-  | 'hold';
+  | 'hold'
+  | 'point'
+  | 'think'
+  | 'present'
+  | 'heart';
 
 export function getScale(w: number, h: number): number {
   return Math.min(w, h) / 720;
@@ -593,7 +597,9 @@ export function drawHeart(
 }
 
 /**
- * Draws one of the 3 customizable cartoon characters with thick outlines and expressive poses.
+ * Draws an expressive, polished cartoon character with thick outlines, soft shading,
+ * sparkling eyes, emotion-driven eyebrows/tears/sparkles, dynamic arm gestures,
+ * and DVM lab coat + stethoscope support.
  * (x, y) is the ground anchor point between the character's feet.
  */
 export function drawCharacter(
@@ -608,17 +614,24 @@ export function drawCharacter(
   lw: number,
   flip = false,
   overrideOutfit?: string,
-  talkAmount = 0
+  talkAmount = 0,
+  emotion?: string
 ) {
+  const emo = emotion ?? (pose === 'sad' ? 'sad' : pose === 'cheer' ? 'happy' : 'calm');
   const walkCycle = pose === 'walk' ? Math.sin(t * 7.5) : 0;
+  const isExcited = emo === 'excited' || emo === 'happy' || pose === 'cheer';
+  const isSad = emo === 'sad' || emo === 'regret' || pose === 'sad';
+  const isTense = emo === 'suspense';
+  const isLoving = emo === 'love';
+
   const bob =
     pose === 'walk'
-      ? Math.abs(Math.sin(t * 7.5)) * size * 0.08
-      : pose === 'cheer'
-      ? Math.abs(Math.sin(t * 6)) * size * 0.14
-      : pose === 'sad'
-      ? size * 0.05
-      : Math.sin(t * 2.4) * size * 0.025;
+      ? Math.abs(Math.sin(t * 7.5)) * size * 0.085
+      : pose === 'cheer' || emo === 'excited'
+      ? Math.abs(Math.sin(t * 6.5)) * size * 0.14
+      : isSad
+      ? size * 0.055 + Math.sin(t * 1.4) * size * 0.012
+      : Math.sin(t * 2.5) * size * 0.028;
 
   const outfitColor = overrideOutfit || character.outfit;
 
@@ -631,15 +644,18 @@ export function drawCharacter(
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
 
-  // Ground shadow
-  ctx.fillStyle = 'rgba(0,0,0,0.18)';
+  // Soft layered ground shadow
+  ctx.fillStyle = 'rgba(15,23,42,0.22)';
   ctx.beginPath();
-  ctx.ellipse(0, bob, size * 0.4, size * 0.1, 0, 0, Math.PI * 2);
+  ctx.ellipse(0, bob, size * 0.44, size * 0.105, 0, 0, Math.PI * 2);
   ctx.fill();
 
   const legY = pose === 'sit' ? -size * 0.3 : -size * 0.46;
-  const torsoTop = legY - size * 0.54;
-  const headCenterY = torsoTop - size * 0.33;
+  const torsoTop = legY - size * 0.56;
+  const headCenterY = torsoTop - size * 0.35;
+
+  // Breathing squash/stretch on torso
+  const breath = 1 + Math.sin(t * 3.1) * 0.018;
 
   // Legs
   if (pose === 'sit') {
@@ -650,235 +666,426 @@ export function drawCharacter(
     ctx.stroke();
   } else {
     const legSpread = walkCycle * 0.38;
-    // Left leg
-    ctx.save();
-    ctx.translate(-size * 0.13, legY);
-    ctx.rotate(legSpread);
-    ctx.fillStyle = character.pants;
-    ctx.beginPath();
-    ctx.roundRect(-size * 0.1, 0, size * 0.2, size * 0.46, size * 0.08);
-    ctx.fill();
-    ctx.stroke();
-    // Shoe
-    ctx.fillStyle = '#334155';
-    ctx.beginPath();
-    ctx.ellipse(size * 0.04, size * 0.44, size * 0.14, size * 0.075, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.stroke();
-    ctx.restore();
-
-    // Right leg
-    ctx.save();
-    ctx.translate(size * 0.13, legY);
-    ctx.rotate(-legSpread);
-    ctx.fillStyle = character.pants;
-    ctx.beginPath();
-    ctx.roundRect(-size * 0.1, 0, size * 0.2, size * 0.46, size * 0.08);
-    ctx.fill();
-    ctx.stroke();
-    ctx.fillStyle = '#334155';
-    ctx.beginPath();
-    ctx.ellipse(size * 0.04, size * 0.44, size * 0.14, size * 0.075, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.stroke();
-    ctx.restore();
+    const drawLeg = (lx: number, rot: number) => {
+      ctx.save();
+      ctx.translate(lx, legY);
+      ctx.rotate(rot);
+      ctx.fillStyle = character.pants;
+      ctx.beginPath();
+      ctx.roundRect(-size * 0.1, 0, size * 0.2, size * 0.46, size * 0.08);
+      ctx.fill();
+      ctx.stroke();
+      // Cute shaded sneaker
+      ctx.fillStyle = character.isVet ? '#0f766e' : '#1e293b';
+      ctx.beginPath();
+      ctx.ellipse(size * 0.045, size * 0.44, size * 0.15, size * 0.08, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      // Shoe sole highlight
+      ctx.fillStyle = '#f8fafc';
+      ctx.beginPath();
+      ctx.ellipse(size * 0.05, size * 0.475, size * 0.11, size * 0.024, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    };
+    drawLeg(-size * 0.135, legSpread);
+    drawLeg(size * 0.135, -legSpread);
   }
 
-  // Scarf / Orna behind torso for Mina
+  // Flowing Scarf / Orna behind torso for Mina
   if (character.hasScarf) {
     ctx.fillStyle = character.accent;
     ctx.beginPath();
-    ctx.moveTo(-size * 0.26, torsoTop + size * 0.08);
+    ctx.moveTo(-size * 0.24, torsoTop + size * 0.06);
     ctx.quadraticCurveTo(
-      -size * 0.56 - Math.sin(t * 4) * size * 0.08,
-      torsoTop + size * 0.35,
-      -size * 0.45 + Math.sin(t * 3.5) * size * 0.08,
-      torsoTop + size * 0.68
+      -size * 0.6 - Math.sin(t * 4.2) * size * 0.1,
+      torsoTop + size * 0.36,
+      -size * 0.48 + Math.sin(t * 3.5) * size * 0.09,
+      torsoTop + size * 0.72
     );
-    ctx.lineTo(-size * 0.18, torsoTop + size * 0.55);
+    ctx.lineTo(-size * 0.18, torsoTop + size * 0.56);
     ctx.closePath();
     ctx.fill();
     ctx.stroke();
   }
 
-  // Torso (tunic / panjabi / kamiz)
+  // Torso (with subtle 2-tone cel shading)
+  ctx.save();
+  ctx.translate(0, legY);
+  ctx.scale(1 / Math.sqrt(breath), breath);
+  ctx.translate(0, -legY);
+
   ctx.fillStyle = outfitColor;
   ctx.beginPath();
-  if (character.hasScarf || character.isElder) {
-    ctx.moveTo(-size * 0.26, torsoTop);
-    ctx.lineTo(size * 0.26, torsoTop);
-    ctx.lineTo(size * 0.34, legY + size * 0.08);
-    ctx.lineTo(-size * 0.34, legY + size * 0.08);
+  if (character.hasScarf || character.isElder || character.isVet) {
+    ctx.moveTo(-size * 0.27, torsoTop);
+    ctx.lineTo(size * 0.27, torsoTop);
+    ctx.lineTo(size * 0.36, legY + size * 0.1);
+    ctx.lineTo(-size * 0.36, legY + size * 0.1);
     ctx.closePath();
   } else {
-    ctx.roundRect(-size * 0.27, torsoTop, size * 0.54, size * 0.56, size * 0.14);
+    ctx.roundRect(-size * 0.28, torsoTop, size * 0.56, size * 0.58, size * 0.15);
   }
   ctx.fill();
   ctx.stroke();
 
-  // Collar detail
-  ctx.fillStyle = character.accent;
+  // Cel-shade highlight strip along left edge of outfit
+  ctx.save();
+  ctx.globalAlpha = 0.22;
+  ctx.fillStyle = '#ffffff';
   ctx.beginPath();
-  ctx.moveTo(-size * 0.1, torsoTop);
-  ctx.lineTo(0, torsoTop + size * 0.16);
-  ctx.lineTo(size * 0.1, torsoTop);
-  ctx.closePath();
+  ctx.roundRect(-size * 0.22, torsoTop + size * 0.06, size * 0.12, size * 0.44, size * 0.06);
   ctx.fill();
-  ctx.stroke();
+  ctx.restore();
 
-  // Arms
+  // Inner teal scrubs & lapels for DVM Doctor (ডাঃ কান্ত)
+  if (character.isVet) {
+    // Teal shirt V-neck
+    ctx.fillStyle = '#0d9488';
+    ctx.beginPath();
+    ctx.moveTo(-size * 0.12, torsoTop);
+    ctx.lineTo(size * 0.12, torsoTop);
+    ctx.lineTo(0, torsoTop + size * 0.32);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Coat seam & pocket
+    ctx.strokeStyle = '#94a3b8';
+    ctx.lineWidth = lw * 0.6;
+    ctx.beginPath();
+    ctx.moveTo(0, torsoTop + size * 0.32);
+    ctx.lineTo(0, legY + size * 0.08);
+    ctx.stroke();
+
+    ctx.fillStyle = '#f1f5f9';
+    ctx.strokeStyle = outline;
+    ctx.lineWidth = lw * 0.5;
+    ctx.beginPath();
+    ctx.roundRect(size * 0.08, torsoTop + size * 0.24, size * 0.15, size * 0.12, 3);
+    ctx.fill();
+    ctx.stroke();
+
+    // Pocket pen
+    ctx.strokeStyle = '#2563eb';
+    ctx.lineWidth = lw * 0.7;
+    ctx.beginPath();
+    ctx.moveTo(size * 0.14, torsoTop + size * 0.19);
+    ctx.lineTo(size * 0.14, torsoTop + size * 0.26);
+    ctx.stroke();
+
+    // Cute silver stethoscope around neck!
+    ctx.strokeStyle = '#0f172a';
+    ctx.lineWidth = lw * 0.85;
+    ctx.beginPath();
+    ctx.moveTo(-size * 0.14, torsoTop + size * 0.02);
+    ctx.quadraticCurveTo(-size * 0.2, torsoTop + size * 0.28, -size * 0.06, torsoTop + size * 0.36);
+    ctx.moveTo(size * 0.14, torsoTop + size * 0.02);
+    ctx.quadraticCurveTo(size * 0.2, torsoTop + size * 0.26, size * 0.04, torsoTop + size * 0.36);
+    ctx.stroke();
+    // Chest piece
+    ctx.fillStyle = '#e2e8f0';
+    ctx.strokeStyle = outline;
+    ctx.lineWidth = lw * 0.65;
+    ctx.beginPath();
+    ctx.arc(-size * 0.06, torsoTop + size * 0.38, size * 0.065, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#0d9488';
+    ctx.beginPath();
+    ctx.arc(-size * 0.06, torsoTop + size * 0.38, size * 0.028, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Small GAU green ribbon badge
+    ctx.fillStyle = '#15803d';
+    ctx.fillRect(-size * 0.22, torsoTop + size * 0.22, size * 0.12, size * 0.06);
+  } else {
+    // Collar detail
+    ctx.fillStyle = character.accent;
+    ctx.beginPath();
+    ctx.moveTo(-size * 0.11, torsoTop);
+    ctx.lineTo(0, torsoTop + size * 0.17);
+    ctx.lineTo(size * 0.11, torsoTop);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Subtle outfit emblem / stripe for visual charm
+    ctx.fillStyle = character.outfitAlt;
+    ctx.beginPath();
+    ctx.arc(size * 0.12, torsoTop + size * 0.24, size * 0.045, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+
+  // Dynamic Arms & Gestures
   const leftArmAngle =
     pose === 'cheer'
-      ? 2.4 + Math.sin(t * 8) * 0.16
+      ? 2.45 + Math.sin(t * 8.5) * 0.18
+      : pose === 'point'
+      ? 0.35 + Math.sin(t * 3) * 0.06
+      : pose === 'present'
+      ? 1.55 + Math.sin(t * 3.5) * 0.12
+      : pose === 'think'
+      ? 0.95
+      : pose === 'heart'
+      ? 0.92
       : pose === 'hold'
       ? 1.05
       : pose === 'read'
-      ? 0.6
-      : pose === 'sad'
-      ? 0.15
-      : -walkCycle * 0.45 + 0.22;
+      ? 0.62
+      : isSad
+      ? 0.14
+      : -walkCycle * 0.45 + 0.24;
 
   const rightArmAngle =
     pose === 'cheer'
-      ? -2.4 - Math.sin(t * 8) * 0.16
+      ? -2.45 - Math.sin(t * 8.5) * 0.18
       : pose === 'wave'
-      ? -2.2 + Math.sin(t * 7) * 0.35
+      ? -2.25 + Math.sin(t * 7.5) * 0.36
+      : pose === 'point'
+      ? -1.85 + Math.sin(t * 5) * 0.14
+      : pose === 'present'
+      ? -1.55 - Math.sin(t * 3.5) * 0.12
+      : pose === 'think'
+      ? -2.15 + Math.sin(t * 2) * 0.08
+      : pose === 'heart'
+      ? -0.92
       : pose === 'hold'
       ? -1.05
       : pose === 'read'
-      ? -0.6
-      : pose === 'sad'
-      ? -0.15
-      : walkCycle * 0.45 - 0.22;
+      ? -0.62
+      : isSad
+      ? -0.14
+      : walkCycle * 0.45 - 0.24;
 
-  // Left arm
-  ctx.save();
-  ctx.translate(-size * 0.26, torsoTop + size * 0.12);
-  ctx.rotate(leftArmAngle);
-  ctx.fillStyle = outfitColor;
-  ctx.beginPath();
-  ctx.roundRect(-size * 0.08, 0, size * 0.16, size * 0.38, size * 0.08);
-  ctx.fill();
-  ctx.stroke();
-  ctx.fillStyle = character.skin;
-  ctx.beginPath();
-  ctx.arc(0, size * 0.4, size * 0.08, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.stroke();
-  ctx.restore();
+  const drawArm = (ax: number, angle: number, isPointer = false) => {
+    ctx.save();
+    ctx.translate(ax, torsoTop + size * 0.12);
+    ctx.rotate(angle);
+    ctx.fillStyle = outfitColor;
+    ctx.beginPath();
+    ctx.roundRect(-size * 0.085, 0, size * 0.17, size * 0.39, size * 0.085);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = character.skin;
+    ctx.beginPath();
+    ctx.arc(0, size * 0.41, size * 0.085, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    if (isPointer) {
+      ctx.beginPath();
+      ctx.roundRect(-size * 0.025, size * 0.42, size * 0.05, size * 0.12, size * 0.025);
+      ctx.fill();
+      ctx.stroke();
+    }
+    ctx.restore();
+  };
 
-  // Right arm
-  ctx.save();
-  ctx.translate(size * 0.26, torsoTop + size * 0.12);
-  ctx.rotate(rightArmAngle);
-  ctx.fillStyle = outfitColor;
-  ctx.beginPath();
-  ctx.roundRect(-size * 0.08, 0, size * 0.16, size * 0.38, size * 0.08);
-  ctx.fill();
-  ctx.stroke();
-  ctx.fillStyle = character.skin;
-  ctx.beginPath();
-  ctx.arc(0, size * 0.4, size * 0.08, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.stroke();
-  ctx.restore();
+  drawArm(-size * 0.27, leftArmAngle, false);
+  drawArm(size * 0.27, rightArmAngle, pose === 'point');
 
   // Head
-  const headTilt = pose === 'sad' ? 0.14 : Math.sin(t * 1.8) * 0.04;
+  const headTilt = isSad
+    ? 0.16
+    : pose === 'think'
+    ? -0.1
+    : isExcited
+    ? Math.sin(t * 5) * 0.06
+    : Math.sin(t * 1.9) * 0.04;
+
   ctx.save();
   ctx.translate(0, headCenterY);
   ctx.rotate(headTilt);
+
+  // Cute ears
+  ctx.fillStyle = character.skin;
+  ctx.beginPath();
+  ctx.arc(-size * 0.3, size * 0.02, size * 0.075, 0, Math.PI * 2);
+  ctx.arc(size * 0.3, size * 0.02, size * 0.075, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
 
   // Back hair bun for Mina
   if (character.hasScarf) {
     ctx.fillStyle = character.hair;
     ctx.beginPath();
-    ctx.arc(-size * 0.28, size * 0.04, size * 0.14, 0, Math.PI * 2);
+    ctx.arc(-size * 0.28, size * 0.06, size * 0.15, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    // Hair ribbon
+    ctx.fillStyle = '#fef08a';
+    ctx.beginPath();
+    ctx.arc(-size * 0.21, -size * 0.02, size * 0.045, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
   }
 
-  // Head circle
+  // Head circle with gentle warm cheek gradient
   ctx.fillStyle = character.skin;
   ctx.beginPath();
-  ctx.arc(0, 0, size * 0.3, 0, Math.PI * 2);
+  ctx.arc(0, 0, size * 0.32, 0, Math.PI * 2);
   ctx.fill();
   ctx.stroke();
 
-  // Hair cap
+  // Soft chin shadow rim
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(0, 0, size * 0.31, 0, Math.PI * 2);
+  ctx.clip();
+  ctx.fillStyle = 'rgba(180, 83, 9, 0.08)';
+  ctx.beginPath();
+  ctx.arc(size * 0.06, size * 0.12, size * 0.3, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+
+  // Hair cap with glossy highlight band
   ctx.fillStyle = character.hair;
   ctx.beginPath();
   if (character.isElder) {
-    ctx.arc(0, -size * 0.05, size * 0.3, Math.PI * 0.92, Math.PI * 2.08);
+    ctx.arc(0, -size * 0.05, size * 0.32, Math.PI * 0.92, Math.PI * 2.08);
     ctx.closePath();
     ctx.fill();
     ctx.stroke();
     // White topi / skullcap for Dadu
     ctx.fillStyle = '#fef3c7';
     ctx.beginPath();
-    ctx.arc(0, -size * 0.12, size * 0.26, Math.PI, Math.PI * 2);
+    ctx.arc(0, -size * 0.13, size * 0.27, Math.PI, Math.PI * 2);
     ctx.closePath();
     ctx.fill();
     ctx.stroke();
   } else if (character.hasScarf) {
-    ctx.arc(0, -size * 0.05, size * 0.31, Math.PI * 0.85, Math.PI * 2.15);
+    ctx.arc(0, -size * 0.05, size * 0.33, Math.PI * 0.85, Math.PI * 2.15);
     ctx.quadraticCurveTo(size * 0.1, -size * 0.12, 0, -size * 0.06);
-    ctx.quadraticCurveTo(-size * 0.16, -size * 0.1, -size * 0.3, size * 0.02);
+    ctx.quadraticCurveTo(-size * 0.16, -size * 0.11, -size * 0.32, size * 0.02);
     ctx.closePath();
     ctx.fill();
     ctx.stroke();
     // Small red bindi / tip
     ctx.fillStyle = '#e11d48';
     ctx.beginPath();
-    ctx.arc(0, -size * 0.02, size * 0.032, 0, Math.PI * 2);
+    ctx.arc(0, -size * 0.03, size * 0.034, 0, Math.PI * 2);
     ctx.fill();
   } else {
-    ctx.arc(0, -size * 0.05, size * 0.31, Math.PI * 0.9, Math.PI * 2.1);
-    ctx.lineTo(size * 0.18, -size * 0.12);
-    ctx.lineTo(0, -size * 0.06);
-    ctx.lineTo(-size * 0.18, -size * 0.14);
+    ctx.arc(0, -size * 0.06, size * 0.33, Math.PI * 0.88, Math.PI * 2.12);
+    ctx.lineTo(size * 0.2, -size * 0.11);
+    ctx.lineTo(size * 0.04, -size * 0.05);
+    ctx.lineTo(-size * 0.08, -size * 0.13);
+    ctx.lineTo(-size * 0.22, -size * 0.08);
     ctx.closePath();
     ctx.fill();
     ctx.stroke();
+    // Glossy hair highlight arc
+    ctx.strokeStyle = 'rgba(255,255,255,0.28)';
+    ctx.lineWidth = lw * 0.7;
+    ctx.beginPath();
+    ctx.arc(0, -size * 0.08, size * 0.24, Math.PI * 1.2, Math.PI * 1.55);
+    ctx.stroke();
+    ctx.strokeStyle = outline;
+    ctx.lineWidth = lw;
   }
 
-  // Cheeks
-  ctx.fillStyle = 'rgba(244, 114, 182, 0.32)';
+  // Cheeks (extra rosy on happy/love)
+  ctx.fillStyle = isLoving ? 'rgba(244, 63, 94, 0.45)' : 'rgba(244, 114, 182, 0.32)';
   ctx.beginPath();
-  ctx.ellipse(-size * 0.16, size * 0.09, size * 0.06, size * 0.035, 0, 0, Math.PI * 2);
-  ctx.ellipse(size * 0.16, size * 0.09, size * 0.06, size * 0.035, 0, 0, Math.PI * 2);
+  ctx.ellipse(-size * 0.17, size * 0.1, size * 0.068, size * 0.038, 0, 0, Math.PI * 2);
+  ctx.ellipse(size * 0.17, size * 0.1, size * 0.068, size * 0.038, 0, 0, Math.PI * 2);
   ctx.fill();
 
-  // Eyes (blink periodically)
-  const isBlinking = Math.sin(t * 1.1) > 0.97;
-  ctx.fillStyle = outline;
-  if (isBlinking || pose === 'sad') {
-    ctx.beginPath();
-    ctx.moveTo(-size * 0.15, size * 0.02);
-    ctx.lineTo(-size * 0.07, size * 0.04);
-    ctx.moveTo(size * 0.07, size * 0.04);
-    ctx.lineTo(size * 0.15, size * 0.02);
-    ctx.stroke();
+  // Expressive Eyebrows!
+  ctx.strokeStyle = outline;
+  ctx.lineWidth = lw * 0.65;
+  ctx.beginPath();
+  if (isSad) {
+    // Tilted worried brows
+    ctx.moveTo(-size * 0.17, -size * 0.04);
+    ctx.lineTo(-size * 0.06, -size * 0.085);
+    ctx.moveTo(size * 0.06, -size * 0.085);
+    ctx.lineTo(size * 0.17, -size * 0.04);
+  } else if (isTense) {
+    // Raised surprised brows
+    ctx.moveTo(-size * 0.17, -size * 0.09);
+    ctx.lineTo(-size * 0.06, -size * 0.11);
+    ctx.moveTo(size * 0.06, -size * 0.11);
+    ctx.lineTo(size * 0.17, -size * 0.09);
+  } else if (emo === 'inspire') {
+    // Determined heroic brows
+    ctx.moveTo(-size * 0.17, -size * 0.085);
+    ctx.lineTo(-size * 0.06, -size * 0.055);
+    ctx.moveTo(size * 0.06, -size * 0.055);
+    ctx.lineTo(size * 0.17, -size * 0.085);
   } else {
+    ctx.moveTo(-size * 0.16, -size * 0.075);
+    ctx.quadraticCurveTo(-size * 0.11, -size * 0.1, -size * 0.06, -size * 0.075);
+    ctx.moveTo(size * 0.06, -size * 0.075);
+    ctx.quadraticCurveTo(size * 0.11, -size * 0.1, size * 0.16, -size * 0.075);
+  }
+  ctx.stroke();
+
+  // Big Sparkling Eyes (blink periodically, emotion-reactive)
+  const isBlinking = Math.sin(t * 1.15) > 0.972;
+  if (isBlinking) {
+    ctx.strokeStyle = outline;
+    ctx.lineWidth = lw * 0.8;
     ctx.beginPath();
-    ctx.arc(-size * 0.1, size * 0.02, size * 0.038, 0, Math.PI * 2);
-    ctx.arc(size * 0.1, size * 0.02, size * 0.038, 0, Math.PI * 2);
+    ctx.moveTo(-size * 0.16, size * 0.02);
+    ctx.lineTo(-size * 0.06, size * 0.02);
+    ctx.moveTo(size * 0.06, size * 0.02);
+    ctx.lineTo(size * 0.16, size * 0.02);
+    ctx.stroke();
+  } else if (isSad) {
+    ctx.strokeStyle = outline;
+    ctx.lineWidth = lw * 0.85;
+    ctx.beginPath();
+    ctx.arc(-size * 0.11, size * 0.05, size * 0.055, Math.PI * 1.15, Math.PI * 1.85);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(size * 0.11, size * 0.05, size * 0.055, Math.PI * 1.15, Math.PI * 1.85);
+    ctx.stroke();
+  } else if (isLoving) {
+    drawHeart(ctx, -size * 0.11, size * 0.02, size * 0.065, '#f43f5e', outline, lw * 0.35);
+    drawHeart(ctx, size * 0.11, size * 0.02, size * 0.065, '#f43f5e', outline, lw * 0.35);
+  } else {
+    const er = isTense ? size * 0.068 : size * 0.058;
+    // White sclera
+    ctx.fillStyle = '#ffffff';
+    ctx.strokeStyle = outline;
+    ctx.lineWidth = lw * 0.55;
+    ctx.beginPath();
+    ctx.arc(-size * 0.11, size * 0.015, er, 0, Math.PI * 2);
+    ctx.arc(size * 0.11, size * 0.015, er, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Rich dark iris
+    ctx.fillStyle = '#0f172a';
+    const ir = er * (isTense ? 0.52 : 0.72);
+    ctx.beginPath();
+    ctx.arc(-size * 0.105, size * 0.02, ir, 0, Math.PI * 2);
+    ctx.arc(size * 0.115, size * 0.02, ir, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Catchlight sparkles!
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.arc(-size * 0.125, -size * 0.005, er * 0.3, 0, Math.PI * 2);
+    ctx.arc(size * 0.095, -size * 0.005, er * 0.3, 0, Math.PI * 2);
     ctx.fill();
   }
 
-  // Glasses for Dadu
+  // Glasses for Dadu & Dr. Kanto (Vet)
   if (character.hasGlasses) {
-    ctx.strokeStyle = outline;
-    ctx.lineWidth = lw * 0.7;
+    ctx.strokeStyle = character.isVet ? '#0f766e' : outline;
+    ctx.lineWidth = lw * 0.75;
     ctx.beginPath();
-    ctx.arc(-size * 0.1, size * 0.02, size * 0.085, 0, Math.PI * 2);
+    ctx.roundRect(-size * 0.21, -size * 0.06, size * 0.19, size * 0.15, size * 0.04);
     ctx.stroke();
     ctx.beginPath();
-    ctx.arc(size * 0.1, size * 0.02, size * 0.085, 0, Math.PI * 2);
+    ctx.roundRect(size * 0.02, -size * 0.06, size * 0.19, size * 0.15, size * 0.04);
     ctx.stroke();
     ctx.beginPath();
-    ctx.moveTo(-size * 0.015, size * 0.02);
-    ctx.lineTo(size * 0.015, size * 0.02);
+    ctx.moveTo(-size * 0.02, size * 0.015);
+    ctx.lineTo(size * 0.02, size * 0.015);
     ctx.stroke();
   }
 
@@ -888,11 +1095,11 @@ export function drawCharacter(
     ctx.strokeStyle = outline;
     ctx.lineWidth = lw * 0.55;
     ctx.beginPath();
-    ctx.ellipse(-size * 0.06, size * 0.11, size * 0.08, size * 0.035, -0.2, 0, Math.PI * 2);
+    ctx.ellipse(-size * 0.065, size * 0.125, size * 0.085, size * 0.036, -0.2, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
     ctx.beginPath();
-    ctx.ellipse(size * 0.06, size * 0.11, size * 0.08, size * 0.035, 0.2, 0, Math.PI * 2);
+    ctx.ellipse(size * 0.065, size * 0.125, size * 0.085, size * 0.036, 0.2, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
   }
@@ -901,35 +1108,62 @@ export function drawCharacter(
   ctx.strokeStyle = outline;
   ctx.lineWidth = lw * 0.75;
   const openAmt = Math.max(0, Math.min(1, talkAmount)) * Math.abs(Math.sin(t * 14));
-  if (openAmt > 0.22 && pose !== 'sad') {
+  if (openAmt > 0.2 && !isSad) {
     ctx.fillStyle = '#be123c';
     ctx.beginPath();
-    ctx.ellipse(0, size * 0.155, size * 0.075, size * (0.028 + openAmt * 0.055), 0, 0, Math.PI * 2);
+    ctx.ellipse(0, size * 0.165, size * 0.082, size * (0.03 + openAmt * 0.058), 0, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
+    // Little tongue hint
+    ctx.fillStyle = '#fb7185';
+    ctx.beginPath();
+    ctx.ellipse(0, size * 0.19, size * 0.045, size * 0.018, 0, 0, Math.PI * 2);
+    ctx.fill();
   } else {
     ctx.beginPath();
-    if (pose === 'sad') {
-      ctx.arc(0, size * 0.21, size * 0.08, Math.PI * 1.15, Math.PI * 1.85);
-    } else if (pose === 'cheer') {
+    if (isSad) {
+      ctx.arc(0, size * 0.22, size * 0.08, Math.PI * 1.15, Math.PI * 1.85);
+    } else if (pose === 'cheer' || emo === 'excited') {
       ctx.fillStyle = '#be123c';
-      ctx.arc(0, size * 0.13, size * 0.09, 0, Math.PI);
+      ctx.arc(0, size * 0.135, size * 0.095, 0, Math.PI);
       ctx.closePath();
       ctx.fill();
+    } else if (isTense) {
+      ctx.ellipse(0, size * 0.17, size * 0.042, size * 0.05, 0, 0, Math.PI * 2);
     } else {
-      ctx.arc(0, size * 0.12, size * 0.08, Math.PI * 0.15, Math.PI * 0.85);
+      ctx.arc(0, size * 0.13, size * 0.082, Math.PI * 0.15, Math.PI * 0.85);
     }
     ctx.stroke();
   }
 
-  // Sad tear drops
-  if (pose === 'sad') {
-    const tearY = ((t * 40) % 24) / 24;
-    ctx.fillStyle = '#60a5fa';
+  // Animated falling tear drops for sad / regret emotions
+  if (isSad) {
+    const tearY = ((t * 36) % 24) / 24;
+    ctx.fillStyle = '#38bdf8';
     ctx.beginPath();
-    ctx.arc(-size * 0.11, size * 0.07 + tearY * size * 0.16, size * 0.025, 0, Math.PI * 2);
-    ctx.arc(size * 0.11, size * 0.07 + ((tearY + 0.5) % 1) * size * 0.16, size * 0.025, 0, Math.PI * 2);
+    ctx.arc(-size * 0.12, size * 0.08 + tearY * size * 0.18, size * 0.028, 0, Math.PI * 2);
+    ctx.arc(size * 0.12, size * 0.08 + ((tearY + 0.5) % 1) * size * 0.18, size * 0.028, 0, Math.PI * 2);
     ctx.fill();
+  }
+
+  // Suspense sweat drop
+  if (isTense) {
+    ctx.fillStyle = '#7dd3fc';
+    ctx.strokeStyle = outline;
+    ctx.lineWidth = lw * 0.4;
+    const swy = Math.sin(t * 4) * size * 0.02;
+    ctx.beginPath();
+    ctx.moveTo(size * 0.24, -size * 0.14 + swy);
+    ctx.quadraticCurveTo(size * 0.29, -size * 0.04 + swy, size * 0.24, -size * 0.02 + swy);
+    ctx.quadraticCurveTo(size * 0.19, -size * 0.04 + swy, size * 0.24, -size * 0.14 + swy);
+    ctx.fill();
+    ctx.stroke();
+  }
+
+  // Little joy sparkles around head when excited!
+  if (emo === 'excited') {
+    drawStar(ctx, -size * 0.36, -size * 0.22, size * 0.065 * (0.8 + 0.2 * Math.sin(t * 8)), '#facc15', t);
+    drawStar(ctx, size * 0.38, -size * 0.16, size * 0.055 * (0.8 + 0.2 * Math.cos(t * 8)), '#fb923c', -t);
   }
 
   ctx.restore(); // head

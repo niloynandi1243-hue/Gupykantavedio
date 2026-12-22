@@ -157,6 +157,19 @@ export const CHARACTERS: CharacterConfig[] = [
     hasMustache: true,
     isElder: true,
   },
+  {
+    id: 'vet',
+    name: 'ডাঃ কান্ত',
+    role: 'DVM ও বিজ্ঞান শিক্ষক',
+    skin: '#f2b88f',
+    hair: '#1e293b',
+    outfit: '#ffffff',
+    outfitAlt: '#cbd5e1',
+    pants: '#0f172a',
+    accent: '#0d9488',
+    hasGlasses: true,
+    isVet: true,
+  },
 ];
 
 export const CHARACTER_MAP = CHARACTERS.reduce(

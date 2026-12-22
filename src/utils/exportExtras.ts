@@ -56,12 +56,14 @@ export function downloadSrtFile(
 export async function downloadThumbnailPng(options: {
   aspectRatio: AspectRatio;
   title: string;
+  hookText?: string;
+  isExplainer?: boolean;
   lines: StoryLine[];
   theme: ThemeConfig;
   character: CharacterConfig;
   channelName: string;
 }) {
-  const { aspectRatio, title, lines, theme, character, channelName } = options;
+  const { aspectRatio, title, hookText, isExplainer, lines, theme, character, channelName } = options;
   const w = aspectRatio === '16:9' ? 1280 : 720;
   const h = aspectRatio === '16:9' ? 720 : 1280;
   const isPortrait = h > w;
@@ -80,38 +82,43 @@ export async function downloadThumbnailPng(options: {
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
 
-  const heroScene = lines[0]?.sceneId ?? 'sunrise';
-  drawScene(ctx, heroScene, w, h, 1.2, theme, character, 0.5);
+  const heroScene = lines[0]?.sceneId ?? (isExplainer ? 'vet_clinic' : 'sunrise');
+  drawScene(ctx, heroScene, w, h, 1.2, theme, character, 0.5, 'excited', lines[0]?.keyTerm);
 
-  // Subtle dark gradient for crisp headline contrast
+  // Rich high-contrast gradient for scroll-stopping YouTube/Facebook clicks
   const grad = ctx.createLinearGradient(0, 0, 0, h);
-  grad.addColorStop(0, 'rgba(15, 23, 42, 0.55)');
-  grad.addColorStop(0.55, 'rgba(15, 23, 42, 0.12)');
-  grad.addColorStop(1, 'rgba(15, 23, 42, 0.72)');
+  grad.addColorStop(0, 'rgba(15, 23, 42, 0.62)');
+  grad.addColorStop(0.55, 'rgba(15, 23, 42, 0.14)');
+  grad.addColorStop(1, 'rgba(15, 23, 42, 0.8)');
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, w, h);
 
-  // Featured character pop on right/bottom
+  // Big expressive pointing character close-up on right/bottom!
   drawCharacter(
     ctx,
     isPortrait ? w * 0.5 : w * 0.8,
-    isPortrait ? h * 0.86 : h * 0.92,
-    (isPortrait ? 190 : 210) * s,
+    isPortrait ? h * 0.88 : h * 0.94,
+    (isPortrait ? 215 : 235) * s,
     character,
-    'cheer',
-    0.4,
+    isExplainer ? 'point' : 'cheer',
+    0.45,
     theme.outline,
-    lw * 1.2
+    lw * 1.2,
+    false,
+    undefined,
+    0.6,
+    'excited'
   );
 
-  // Big vibrant Bengali headline
-  const displayTitle = title.trim() || lines[0]?.text.slice(0, 38) || 'বাংলা কার্টুন গল্প';
-  const fontSize = Math.round((isPortrait ? 62 : 76) * Math.max(0.85, s));
+  // Big vibrant Bengali viral headline (prefer curiosity hook!)
+  const displayTitle =
+    hookText?.trim() || title.trim() || lines[0]?.text.slice(0, 38) || 'বাংলা কার্টুন গল্প';
+  const fontSize = Math.round((isPortrait ? 60 : 74) * Math.max(0.84, s));
   ctx.font = `800 ${fontSize}px "Noto Sans Bengali", sans-serif`;
   ctx.textAlign = isPortrait ? 'center' : 'left';
   ctx.textBaseline = 'middle';
 
-  const maxW = isPortrait ? w * 0.86 : w * 0.6;
+  const maxW = isPortrait ? w * 0.86 : w * 0.59;
   const words = displayTitle.split(/\s+/).filter(Boolean);
   const titleLines: string[] = [];
   let cur = '';
@@ -128,40 +135,38 @@ export async function downloadThumbnailPng(options: {
   const shown = titleLines.slice(0, 3);
 
   const tx = isPortrait ? w * 0.5 : w * 0.08;
-  const startY = isPortrait ? h * 0.28 : h * 0.38;
-  const lineH = fontSize * 1.3;
+  const startY = isPortrait ? h * 0.29 : h * 0.42;
+  const lineH = fontSize * 1.28;
 
   shown.forEach((line, idx) => {
     const y = startY + (idx - (shown.length - 1) * 0.5) * lineH;
     ctx.strokeStyle = '#0f172a';
-    ctx.lineWidth = Math.max(8, 14 * s);
+    ctx.lineWidth = Math.max(10, 16 * s);
     ctx.lineJoin = 'round';
     ctx.strokeText(line, tx, y);
-    ctx.fillStyle = theme.subtitleFill;
+    ctx.fillStyle = idx === 0 && isExplainer ? '#ffffff' : theme.subtitleFill;
     ctx.fillText(line, tx, y);
   });
 
-  // Channel badge
-  if (channelName.trim()) {
-    const badgeFont = Math.round(26 * s);
-    ctx.font = `700 ${badgeFont}px "Noto Sans Bengali", sans-serif`;
-    const bw = ctx.measureText(channelName.trim()).width + 44 * s;
-    const bh = 48 * s;
-    const bx = isPortrait ? (w - bw) * 0.5 : w * 0.08;
-    const by = isPortrait ? h * 0.08 : h * 0.1;
-    ctx.fillStyle = theme.uiPrimary;
-    ctx.strokeStyle = '#ffffff';
-    ctx.lineWidth = 3 * s;
-    ctx.beginPath();
-    ctx.roundRect(bx, by, bw, bh, bh * 0.5);
-    ctx.fill();
-    ctx.stroke();
-    ctx.fillStyle = '#ffffff';
-    ctx.textAlign = 'center';
-    ctx.fillText(channelName.trim(), bx + bw * 0.5, by + bh * 0.52);
-  }
+  // Top category / channel ribbon badge
+  const badgeText = channelName.trim() || (isExplainer ? 'সহজ বিজ্ঞান · DVM' : 'বিশেষ গল্প');
+  const badgeFont = Math.round(25 * s);
+  ctx.font = `800 ${badgeFont}px "Noto Sans Bengali", sans-serif`;
+  const bw = ctx.measureText(badgeText).width + 46 * s;
+  const bh = 50 * s;
+  const bx = isPortrait ? (w - bw) * 0.5 : w * 0.08;
+  const by = isPortrait ? h * 0.075 : h * 0.1;
+  ctx.fillStyle = isExplainer ? '#0f766e' : '#e11d48';
+  ctx.strokeStyle = '#fef08a';
+  ctx.lineWidth = 3.5 * s;
+  ctx.beginPath();
+  ctx.roundRect(bx, by, bw, bh, bh * 0.5);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = '#ffffff';
+  ctx.textAlign = 'center';
+  ctx.fillText(badgeText, bx + bw * 0.5, by + bh * 0.52);
 
-  // Trigger download
   const url = canvas.toDataURL('image/png');
   const a = document.createElement('a');
   a.href = url;

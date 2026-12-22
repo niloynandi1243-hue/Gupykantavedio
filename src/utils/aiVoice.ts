@@ -122,6 +122,7 @@ export const SPEAKER_LABELS_BN: Record<SpeakerId, string> = {
   rafi: 'রাফি',
   mina: 'মিনা',
   dadu: 'দাদু',
+  vet: 'ডাঃ কান্ত',
 };
 
 const EMOTION_STYLE_MAP: Record<EmotionId, string> = {
@@ -180,10 +181,12 @@ function base64ToArrayBuffer(base64: string): ArrayBuffer {
  */
 export async function analyzeStoryWithAI(
   lines: string[],
-  signal?: AbortSignal
-): Promise<LineDirection[]> {
+  signal?: AbortSignal,
+  explainerMode = false
+): Promise<{ directions: LineDirection[]; hookText: string }> {
   const batchSize = 45;
   const allDirections: LineDirection[] = [];
+  let hookText = '';
 
   for (let offset = 0; offset < lines.length; offset += batchSize) {
     if (signal?.aborted) {
@@ -193,11 +196,11 @@ export async function analyzeStoryWithAI(
     const response = await fetch('/api/analyze-story', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ lines: batch }),
+      body: JSON.stringify({ lines: batch, explainerMode }),
       signal,
     });
 
-    let payload: { directions?: LineDirection[]; error?: string } = {};
+    let payload: { hookText?: string; directions?: LineDirection[]; error?: string } = {};
     try {
       payload = (await response.json()) as typeof payload;
     } catch {
@@ -210,6 +213,10 @@ export async function analyzeStoryWithAI(
       );
     }
 
+    if (offset === 0 && typeof payload.hookText === 'string' && payload.hookText.trim()) {
+      hookText = payload.hookText.trim();
+    }
+
     for (const d of payload.directions) {
       allDirections.push({
         ...d,
@@ -218,7 +225,7 @@ export async function analyzeStoryWithAI(
     }
   }
 
-  return allDirections;
+  return { directions: allDirections, hookText };
 }
 
 export interface TtsChunkPlan {
@@ -428,6 +435,7 @@ export async function generateStoryAiVoice(opts: GenerateAiVoiceOptions): Promis
               rafi: 'Puck',
               mina: 'Zephyr',
               dadu: 'Charon',
+              vet: 'Fenrir',
             },
           }
         : {
@@ -467,10 +475,15 @@ export async function generateStoryAiVoice(opts: GenerateAiVoiceOptions): Promis
       onProgress(i + 1, plans.length);
     }
 
-    const gapSamples = Math.floor(targetSampleRate * 0.34);
+    // Dramatic breath gaps: slightly longer pause before suspense/regret emotional beats
+    const gapSampleCounts = plans.slice(0, -1).map((p, idx) => {
+      const nextFirstEmo = plans[idx + 1]?.lines[0]?.emotion ?? p.lines[0]?.emotion;
+      const sec = nextFirstEmo === 'suspense' || nextFirstEmo === 'regret' || nextFirstEmo === 'sad' ? 0.65 : 0.36;
+      return Math.floor(targetSampleRate * sec);
+    });
     const totalLength =
       decodedSegments.reduce((sum, seg) => sum + seg.length, 0) +
-      Math.max(0, decodedSegments.length - 1) * gapSamples;
+      gapSampleCounts.reduce((sum, g) => sum + g, 0);
 
     const merged = new Float32Array(totalLength);
     const chunkAnchors: ChunkAnchor[] = [];
@@ -481,7 +494,8 @@ export async function generateStoryAiVoice(opts: GenerateAiVoiceOptions): Promis
       merged.set(seg, cursor);
       cursor += seg.length;
       const isLast = i === decodedSegments.length - 1;
-      const endSec = (cursor + (isLast ? 0 : gapSamples * 0.5)) / targetSampleRate;
+      const thisGap = isLast ? 0 : gapSampleCounts[i];
+      const endSec = (cursor + thisGap * 0.5) / targetSampleRate;
 
       chunkAnchors.push({
         lineStart: plans[i].lineStart,
@@ -490,7 +504,7 @@ export async function generateStoryAiVoice(opts: GenerateAiVoiceOptions): Promis
         endSec: isLast ? totalLength / targetSampleRate : endSec,
       });
 
-      if (!isLast) cursor += gapSamples;
+      if (!isLast) cursor += thisGap;
     }
 
     const blob = encodeMonoWav(merged, targetSampleRate);

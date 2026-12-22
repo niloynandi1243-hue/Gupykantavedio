@@ -62,8 +62,16 @@ import { MicRecorder } from './components/MicRecorder';
 
 const STORAGE_KEY = 'golpo_video_draft_v2';
 
+const SAMPLE_DVM_STORY = `গাজীপুর কৃষি বিশ্ববিদ্যালয়ের পশু হাসপাতালে আজ একটি জরুরি প্রশ্ন এসেছে!
+জানেন কি একটি ভ্যাকসিন গরুর শরীরে গিয়ে কীভাবে ভাইরাস ও ব্যাকটেরিয়ার সাথে লড়ে?
+ভ্যাকসিন আসলে দুর্বল বা মৃত জীবাণুর একটি নিরাপদ নমুনা।
+এটি শরীরে প্রবেশ করলে কোষ ও অ্যান্টিবডি তৈরি হয়ে শক্তিশালী রোগপ্রতিরোধ গড়ে তোলে।
+তাই আসল রোগ আক্রমণ করলে হৃৎপিণ্ড ও ফুসফুস সুস্থ থাকে আর শরীর সহজেই জিতে যায়।
+গরুর খামার ও পোল্ট্রি খামারে নিয়মিত টিকা দিলে বড় ক্ষতি এড়ানো যায়!`;
+
 const DEFAULT_POST_SETTINGS: PostSettings = {
   title: 'গ্রামের ছোট্ট স্বপ্ন',
+  hookText: '',
   showIntro: true,
   showOutro: true,
   outroText: 'ভালো লাগলে লাইক, শেয়ার ও ফলো করুন!',
@@ -71,6 +79,9 @@ const DEFAULT_POST_SETTINGS: PostSettings = {
   bgmEnabled: true,
   bgmMood: 'auto',
   bgmVolume: 0.28,
+  sfxEnabled: true,
+  subtitleStyle: 'viral_pop',
+  explainerMode: false,
 };
 
 const BGM_MOOD_OPTIONS: Array<{ id: BgmMood; label: string }> = [
@@ -81,12 +92,25 @@ const BGM_MOOD_OPTIONS: Array<{ id: BgmMood; label: string }> = [
   { id: 'dreamy', label: 'স্বপ্নময় ও রাতের' },
 ];
 
+const SFX_LABELS_BN: Record<string, string> = {
+  rain: 'বৃষ্টি',
+  thunder: 'বজ্রপাত',
+  heartbeat: 'হার্টবিট',
+  celebration: 'উৎসব',
+  reveal: 'রিভিল',
+  science_blip: 'ল্যাব SFX',
+  flashback: 'স্মৃতি',
+};
+
 type AiDirectionEntry = {
   sceneId: SceneId;
   characterId: CharacterId;
   speaker: SpeakerId;
   emotion: EmotionId;
   style: string;
+  shot?: LineDirection['shot'];
+  sfx?: LineDirection['sfx'];
+  keyTerm?: string;
 };
 
 type AiDirectionMap = Record<string, AiDirectionEntry>;
@@ -113,6 +137,9 @@ function mapDirectionsByKey(lines: string[], directions: LineDirection[]): AiDir
       speaker: d.speaker,
       emotion: d.emotion,
       style: d.style,
+      shot: d.shot,
+      sfx: d.sfx,
+      keyTerm: d.keyTerm,
     };
   }
   return out;
@@ -408,10 +435,17 @@ export default function App() {
     setErrorMsg(null);
     setIsAnalyzingStory(true);
     try {
-      const dirs = await analyzeStoryWithAI(splitLines);
-      const nextMap = mapDirectionsByKey(splitLines, dirs);
+      const { directions, hookText } = await analyzeStoryWithAI(
+        splitLines,
+        undefined,
+        postSettings.explainerMode
+      );
+      const nextMap = mapDirectionsByKey(splitLines, directions);
       setAiDirections(nextMap);
       setAiDirectionsSnapshot(snapshot);
+      if (hookText && !postSettings.hookText.trim()) {
+        updatePostSettings({ hookText });
+      }
       invalidateExport();
       return nextMap;
     } catch (err) {
@@ -444,12 +478,19 @@ export default function App() {
         aiDirectionsSnapshot !== snapshot || Object.keys(activeDirections).length === 0;
 
       if (needsAnalysis) {
-        setVoiceStatusLabel('গল্প বুঝে চরিত্র ও আবেগ নির্ধারণ হচ্ছে...');
+        setVoiceStatusLabel('গল্প বুঝে চরিত্র, দৃশ্য, আবেগ ও হুক নির্ধারণ হচ্ছে...');
         try {
-          const dirs = await analyzeStoryWithAI(splitLines, controller.signal);
-          activeDirections = mapDirectionsByKey(splitLines, dirs);
+          const { directions, hookText } = await analyzeStoryWithAI(
+            splitLines,
+            controller.signal,
+            postSettings.explainerMode
+          );
+          activeDirections = mapDirectionsByKey(splitLines, directions);
           setAiDirections(activeDirections);
           setAiDirectionsSnapshot(snapshot);
+          if (hookText && !postSettings.hookText.trim()) {
+            updatePostSettings({ hookText });
+          }
         } catch (analyzeErr) {
           if (controller.signal.aborted) {
             throw new Error('ভয়েস তৈরি বাতিল করা হয়েছে।');
@@ -618,6 +659,8 @@ export default function App() {
     await downloadThumbnailPng({
       aspectRatio,
       title: postSettings.title,
+      hookText: postSettings.hookText,
+      isExplainer: postSettings.explainerMode,
       lines: timelineLines,
       theme: activeTheme,
       character: activeCharacter,
@@ -762,6 +805,27 @@ export default function App() {
                   >
                     নমুনা গল্প
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setStoryText(SAMPLE_DVM_STORY);
+                      setCharacterId('vet');
+                      updatePostSettings({
+                        explainerMode: true,
+                        title: 'ভ্যাকসিন কীভাবে কাজ করে?',
+                        hookText: 'জানেন কি ভ্যাকসিন শরীরে কীভাবে লড়ে?',
+                        subtitleStyle: 'viral_pop',
+                      });
+                      setSceneOverrides({});
+                      setCharacterOverrides({});
+                      setAiDirections({});
+                      setAiDirectionsSnapshot(null);
+                      setErrorMsg(null);
+                    }}
+                    className="min-h-[36px] rounded-lg bg-teal-50 px-2.5 text-xs font-bold text-teal-800 transition-colors hover:bg-teal-100 whitespace-nowrap"
+                  >
+                    বিজ্ঞান / DVM নমুনা
+                  </button>
                   {storyText && (
                     <button
                       type="button"
@@ -774,6 +838,28 @@ export default function App() {
                   )}
                 </div>
               </div>
+
+              {/* 1-tap Science / DVM Explainer Mode toggle */}
+              <label className="mb-3 flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-teal-200 bg-teal-50/75 px-3 py-2.5">
+                <div>
+                  <p className="text-xs font-bold text-teal-950">
+                    বিজ্ঞান / DVM সহজ ব্যাখ্যা মোড (GAU)
+                  </p>
+                  <p className="text-[11px] text-teal-800">
+                    ডাঃ কান্ত, কোষ/ভ্যাকসিন/অ্যানাটমি দৃশ্য ও মূল পয়েন্ট ব্যাজ অটো চালু হবে
+                  </p>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={postSettings.explainerMode}
+                  onChange={(e) => {
+                    const on = e.target.checked;
+                    updatePostSettings({ explainerMode: on });
+                    if (on) setCharacterId('vet');
+                  }}
+                  className="h-5 w-5 rounded accent-teal-600"
+                />
+              </label>
 
               <textarea
                 value={storyText}
@@ -1154,8 +1240,51 @@ export default function App() {
                 )}
               </div>
 
-              {/* Intro / Outro / Channel Watermark */}
+              {/* Intro / Viral Hook / SFX / Subtitle Style / Outro / Watermark */}
+              <div className="mb-4 grid grid-cols-1 gap-2.5 rounded-xl bg-slate-50/90 p-3.5 sm:grid-cols-2">
+                <label className="flex cursor-pointer items-center justify-between gap-2 text-xs font-bold text-slate-800">
+                  <span>বাস্তব সাউন্ড ইফেক্ট (SFX)</span>
+                  <input
+                    type="checkbox"
+                    checked={postSettings.sfxEnabled}
+                    onChange={(e) => updatePostSettings({ sfxEnabled: e.target.checked })}
+                    className="h-4.5 w-4.5 rounded"
+                    style={{ accentColor: activeTheme.uiPrimary }}
+                  />
+                </label>
+
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-slate-800">সাবটাইটেল স্টাইল</span>
+                  <select
+                    value={postSettings.subtitleStyle}
+                    onChange={(e) =>
+                      updatePostSettings({
+                        subtitleStyle: e.target.value as PostSettings['subtitleStyle'],
+                      })
+                    }
+                    className="min-h-[36px] rounded-lg border border-slate-200 bg-white px-2 text-xs font-semibold text-slate-800 focus:outline-none"
+                  >
+                    <option value="viral_pop">ভাইরাল পপ-আপ শব্দ</option>
+                    <option value="classic">ক্লাসিক কারাওকে</option>
+                  </select>
+                </div>
+              </div>
+
               <div className="flex flex-col gap-3.5">
+                <div>
+                  <label htmlFor="hook-input" className="mb-1.5 block text-xs font-bold text-slate-800">
+                    প্রথম ৩ সেকেন্ডের হুক লাইন (Facebook / YouTube Reels)
+                  </label>
+                  <input
+                    id="hook-input"
+                    type="text"
+                    value={postSettings.hookText}
+                    onChange={(e) => updatePostSettings({ hookText: e.target.value })}
+                    placeholder="যেমন: জানেন কি ভ্যাকসিন শরীরে কীভাবে কাজ করে?"
+                    className="min-h-[44px] w-full rounded-xl border border-amber-300 bg-amber-50/40 px-3 text-sm text-slate-900 focus:border-amber-500 focus:bg-white focus:outline-none"
+                  />
+                </div>
+
                 <div>
                   <div className="mb-1.5 flex items-center justify-between gap-2">
                     <label htmlFor="story-title-input" className="text-xs font-bold text-slate-800">
@@ -1291,9 +1420,9 @@ export default function App() {
                   মূল চরিত্র বাছাই করুন
                 </h3>
                 <p className="mb-2.5 text-xs text-slate-500">
-                  নাম উল্লেখ থাকলে (মিনা/দাদু/রাফি) প্রতিটি লাইনে চরিত্র নিজেই বদলে যাবে
+                  গল্প অনুযায়ী মিনা, দাদু, রাফি বা ডাঃ কান্ত (DVM) নিজেই বদলে যাবে
                 </p>
-                <div className="grid grid-cols-3 gap-2.5">
+                <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
                   {CHARACTERS.map((char) => {
                     const isSelected = char.id === characterId;
                     return (
@@ -1662,6 +1791,16 @@ export default function App() {
                         {line.speaker && line.speaker !== 'narrator' && (
                           <span className="rounded-md bg-indigo-50 px-1.5 py-0.5 text-[11px] font-semibold text-indigo-700">
                             কণ্ঠ: {SPEAKER_LABELS_BN[line.speaker]}
+                          </span>
+                        )}
+                        {line.keyTerm && (
+                          <span className="rounded-md bg-teal-50 px-1.5 py-0.5 text-[11px] font-bold text-teal-800">
+                            মূল পয়েন্ট: {line.keyTerm}
+                          </span>
+                        )}
+                        {line.sfx && line.sfx !== 'none' && SFX_LABELS_BN[line.sfx] && (
+                          <span className="rounded-md bg-amber-50 px-1.5 py-0.5 text-[11px] font-semibold text-amber-800">
+                            SFX: {SFX_LABELS_BN[line.sfx]}
                           </span>
                         )}
                         {line.matchedKeyword ? <span>· শব্দ: “{line.matchedKeyword}”</span> : null}

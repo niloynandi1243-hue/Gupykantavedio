@@ -10,6 +10,7 @@ import { getTimelineOffsets, renderVideoFrame } from '../canvas/frameRenderer';
 import { SCENE_META_MAP } from '../canvas/scenes';
 import { sampleSpeechLevel } from './storyParser';
 import { ProceduralBgmEngine } from './bgmEngine';
+import { ProceduralSfxEngine } from './sfxEngine';
 
 export interface ExportResult {
   blob: Blob;
@@ -214,7 +215,8 @@ export async function exportStoryVideo(options: ExportOptions): Promise<ExportRe
 
   const hasVoice = Boolean(audioBuffer);
   const hasBgm = postSettings.bgmEnabled && postSettings.bgmVolume > 0.01;
-  const needsAudioCtx = hasVoice || hasBgm;
+  const hasSfx = postSettings.sfxEnabled !== false;
+  const needsAudioCtx = hasVoice || hasBgm || hasSfx;
 
   // Create & resume AudioContext synchronously inside user click flow (crucial for mobile!)
   let audioCtx: AudioContext | null = null;
@@ -303,6 +305,7 @@ export async function exportStoryVideo(options: ExportOptions): Promise<ExportRe
   let audioGain: GainNode | null = null;
   let keepAliveGain: GainNode | null = null;
   let bgmEngine: ProceduralBgmEngine | null = null;
+  let sfxEngine: ProceduralSfxEngine | null = null;
   let combinedStream: MediaStream;
   let audioTrackCount = 0;
 
@@ -333,6 +336,11 @@ export async function exportStoryVideo(options: ExportOptions): Promise<ExportRe
     // Procedural auto-mood BGM source
     if (hasBgm) {
       bgmEngine = new ProceduralBgmEngine(audioCtx, mixBus, postSettings.bgmVolume);
+    }
+
+    // Procedural real-world Sound Effects (rain, thunder, heartbeat, science blip, celebration, etc.)
+    if (hasSfx) {
+      sfxEngine = new ProceduralSfxEngine(audioCtx, mixBus);
     }
 
     const audioTracks = destination.stream.getAudioTracks();
@@ -366,6 +374,7 @@ export async function exportStoryVideo(options: ExportOptions): Promise<ExportRe
     } catch {
       wakeLock?.release().catch(() => {});
       bgmEngine?.stop();
+      sfxEngine?.stop();
       audioCtx?.close().catch(() => {});
       videoStream.getTracks().forEach((tr) => tr.stop());
       throw new Error(
@@ -392,6 +401,7 @@ export async function exportStoryVideo(options: ExportOptions): Promise<ExportRe
       document.removeEventListener('visibilitychange', onVisibilityChange);
       setExportMediaSession(false);
       bgmEngine?.stop();
+      sfxEngine?.stop();
       try {
         if (audioSource) {
           audioSource.stop();
@@ -498,14 +508,14 @@ export async function exportStoryVideo(options: ExportOptions): Promise<ExportRe
 
       const timelineT = Math.min(endT, startT + elapsed);
       const curMood = resolveMoodAt(timelineT, introDur, lines, postSettings);
+      const storyT = timelineT - introDur;
+      const speech =
+        hasVoice && storyT >= 0 && storyT <= storyDuration
+          ? sampleSpeechLevel(speechEnvelope, storyT)
+          : 0;
 
       // Update auto BGM mood & voice-ducking smoothly
       if (bgmEngine) {
-        const storyT = timelineT - introDur;
-        const speech =
-          hasVoice && storyT >= 0 && storyT <= storyDuration
-            ? sampleSpeechLevel(speechEnvelope, storyT)
-            : 0;
         bgmEngine.update(curMood, speech > 0.12, postSettings.bgmVolume);
       }
 
@@ -521,6 +531,15 @@ export async function exportStoryVideo(options: ExportOptions): Promise<ExportRe
         postSettings,
         speechEnvelope,
       });
+
+      if (sfxEngine) {
+        if (storyT < 0 || storyT >= storyDuration || activeSceneIdx < 0) {
+          sfxEngine.setRainActive(false);
+        } else {
+          const line = lines[activeSceneIdx];
+          if (line) sfxEngine.triggerForScene(line.overrideKey, line.sfx, speech > 0.12);
+        }
+      }
 
       if (bgmEngine && lastSceneIdx !== -2 && activeSceneIdx !== lastSceneIdx && activeSceneIdx >= 0) {
         bgmEngine.playTransitionChime(curMood);

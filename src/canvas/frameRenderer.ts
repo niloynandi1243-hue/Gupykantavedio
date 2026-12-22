@@ -266,6 +266,185 @@ function drawKaraokeSubtitle(
   ctx.restore();
 }
 
+/**
+ * Viral Facebook Reels / YouTube Shorts style word-by-word pop-up subtitle.
+ * Scales & glows the exact currently spoken word inside a vibrant pill highlight!
+ */
+function drawViralPopSubtitle(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  progress: number,
+  w: number,
+  h: number,
+  theme: ThemeConfig,
+  lineElapsed: number,
+  emotion?: string
+) {
+  const cleaned = text.trim();
+  if (!cleaned) return;
+  const words = cleaned.split(/\s+/).filter(Boolean);
+  if (words.length === 0) return;
+
+  const isPortrait = h > w;
+  const s = getScale(w, h);
+  const clampedP = Math.max(0, Math.min(0.9999, progress));
+  const activeWordIdx = Math.min(words.length - 1, Math.floor(clampedP * words.length));
+
+  // Show a crisp chunk of 3–4 words centered around the active word so text is HUGE & super readable on phones!
+  const chunkSize = isPortrait ? 3 : 5;
+  const chunkStart = Math.floor(activeWordIdx / chunkSize) * chunkSize;
+  const visibleWords = words.slice(chunkStart, chunkStart + chunkSize);
+  const localActive = activeWordIdx - chunkStart;
+
+  const baseFont = Math.round((isPortrait ? 44 : 50) * Math.max(0.84, s));
+  const maxRowW = isPortrait ? w * 0.88 : w * 0.84;
+
+  ctx.save();
+  ctx.textBaseline = 'middle';
+  ctx.textAlign = 'left';
+
+  let fontSize = baseFont;
+  const gap = 16 * s;
+  let widths: number[] = [];
+  let totalW = 0;
+
+  while (fontSize >= 26) {
+    ctx.font = `800 ${fontSize}px "Noto Sans Bengali", sans-serif`;
+    widths = visibleWords.map((word) => ctx.measureText(word).width);
+    totalW = widths.reduce((a, b) => a + b, 0) + Math.max(0, visibleWords.length - 1) * gap;
+    if (totalW <= maxRowW) break;
+    fontSize -= 2;
+  }
+
+  const bottomMargin = isPortrait ? h * 0.19 : h * 0.09;
+  const centerY = Math.max(h * 0.12, h - bottomMargin - fontSize * 0.6);
+
+  // Subtle dark rounded backing capsule
+  const padX = 28 * s;
+  const padY = 18 * s;
+  const boxW = Math.min(w * 0.92, totalW + padX * 2);
+  const boxH = fontSize * 1.45 + padY * 1.4;
+  const enterP = Math.max(0, Math.min(1, lineElapsed / 0.18));
+  const ease = 1 - Math.pow(1 - enterP, 3);
+
+  ctx.translate(w * 0.5, centerY);
+  ctx.scale(0.92 + 0.08 * ease, 0.92 + 0.08 * ease);
+  ctx.translate(-w * 0.5, -centerY);
+
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.78)';
+  ctx.strokeStyle = EMOTION_ACCENT_COLOR[emotion ?? 'calm'] ?? 'rgba(255,255,255,0.28)';
+  ctx.lineWidth = Math.max(2.5, 3 * s);
+  ctx.beginPath();
+  ctx.roundRect((w - boxW) * 0.5, centerY - boxH * 0.5, boxW, boxH, 24 * s);
+  ctx.fill();
+  ctx.stroke();
+
+  let cursorX = w * 0.5 - totalW * 0.5;
+  visibleWords.forEach((word, i) => {
+    const ww = widths[i];
+    const wordCx = cursorX + ww * 0.5;
+    const isAct = i === localActive;
+
+    ctx.save();
+    ctx.translate(wordCx, centerY);
+    if (isAct) {
+      ctx.scale(1.13, 1.13);
+      ctx.fillStyle = theme.subtitleFill;
+      ctx.beginPath();
+      ctx.roundRect(-ww * 0.5 - 10 * s, -fontSize * 0.68, ww + 20 * s, fontSize * 1.36, 12 * s);
+      ctx.fill();
+      ctx.font = `800 ${fontSize}px "Noto Sans Bengali", sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#0f172a';
+      ctx.fillText(word, 0, 2 * s);
+    } else {
+      ctx.font = `800 ${fontSize}px "Noto Sans Bengali", sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.strokeStyle = '#0f172a';
+      ctx.lineWidth = 4 * s;
+      ctx.lineJoin = 'round';
+      ctx.strokeText(word, 0, 2 * s);
+      ctx.fillStyle = i < localActive ? '#fef08a' : '#ffffff';
+      ctx.fillText(word, 0, 2 * s);
+    }
+    ctx.restore();
+
+    cursorX += ww + gap;
+  });
+
+  ctx.restore();
+}
+
+function drawKeyTermBadge(
+  ctx: CanvasRenderingContext2D,
+  term: string,
+  w: number,
+  h: number,
+  lineElapsed: number,
+  theme: ThemeConfig
+) {
+  const cleaned = term.trim();
+  if (!cleaned) return;
+  const s = getScale(w, h);
+  const enter = Math.max(0, Math.min(1, lineElapsed / 0.28));
+  const ease = 1 - Math.pow(1 - enter, 3);
+  const fontSize = Math.max(17, Math.round(23 * s));
+
+  ctx.save();
+  ctx.font = `800 ${fontSize}px "Noto Sans Bengali", sans-serif`;
+  const tw = ctx.measureText(cleaned).width;
+  const maxW = w * 0.72;
+  const bw = Math.min(maxW, tw + 46 * s);
+  const bh = 46 * s;
+  const bx = 22 * s - (1 - ease) * 32 * s;
+  const by = 22 * s;
+
+  ctx.globalAlpha = ease;
+  ctx.fillStyle = '#0f766e';
+  ctx.strokeStyle = theme.subtitleFill;
+  ctx.lineWidth = Math.max(2.5, 3 * s);
+  ctx.beginPath();
+  ctx.roundRect(bx, by, bw, bh, 14 * s);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = '#fef08a';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(cleaned, bx + bw * 0.5, by + bh * 0.52, bw - 20 * s);
+  ctx.restore();
+}
+
+function drawMoodGrade(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  emotion: string | undefined,
+  isScience: boolean
+) {
+  ctx.save();
+  if (emotion === 'sad' || emotion === 'regret') {
+    ctx.fillStyle = 'rgba(30, 58, 138, 0.14)';
+    ctx.fillRect(0, 0, w, h);
+  } else if (emotion === 'suspense') {
+    const vig = ctx.createRadialGradient(w * 0.5, h * 0.45, Math.min(w, h) * 0.22, w * 0.5, h * 0.5, Math.max(w, h) * 0.68);
+    vig.addColorStop(0, 'rgba(0,0,0,0)');
+    vig.addColorStop(1, 'rgba(15, 23, 42, 0.42)');
+    ctx.fillStyle = vig;
+    ctx.fillRect(0, 0, w, h);
+  } else if (emotion === 'love') {
+    ctx.fillStyle = 'rgba(244, 63, 94, 0.08)';
+    ctx.fillRect(0, 0, w, h);
+  } else if (emotion === 'happy' || emotion === 'excited') {
+    ctx.fillStyle = 'rgba(251, 191, 36, 0.06)';
+    ctx.fillRect(0, 0, w, h);
+  } else if (isScience) {
+    ctx.fillStyle = 'rgba(14, 165, 233, 0.05)';
+    ctx.fillRect(0, 0, w, h);
+  }
+  ctx.restore();
+}
+
 function drawTopProgressBar(
   ctx: CanvasRenderingContext2D,
   progress: number,
@@ -334,6 +513,7 @@ function drawIntroCard(
   h: number,
   t: number,
   title: string,
+  hookText: string,
   channelName: string,
   theme: ThemeConfig,
   character: CharacterConfig
@@ -348,7 +528,6 @@ function drawIntroCard(
   drawCloud(ctx, w * 0.16 + Math.sin(t) * 18 * s, h * 0.2, 52 * s, '#fff', o, lw);
   drawCloud(ctx, w * 0.84 - Math.sin(t * 0.9) * 18 * s, h * 0.22, 48 * s, '#fff', o, lw);
 
-  // Twinkling sparkles
   for (let i = 0; i < 10; i++) {
     const ang = (i * Math.PI * 2) / 10 + t * 0.35;
     drawStar(
@@ -361,31 +540,53 @@ function drawIntroCard(
     );
   }
 
-  // Smooth zoom-in pop for title box
-  const pop = Math.min(1, t / 0.45);
+  const hasHook = Boolean(hookText.trim());
+  const headline = hasHook ? hookText.trim() : title.trim();
+  const pop = Math.min(1, t / 0.38);
   const ease = 1 - Math.pow(1 - pop, 3);
 
   ctx.save();
   ctx.translate(w * 0.5, h * (isPortrait ? 0.38 : 0.4));
-  ctx.scale(0.86 + 0.14 * ease, 0.86 + 0.14 * ease);
+  ctx.scale(0.84 + 0.16 * ease, 0.84 + 0.16 * ease);
   ctx.globalAlpha = ease;
 
-  const fontSize = Math.round((isPortrait ? 56 : 66) * Math.max(0.85, s));
+  const fontSize = Math.round((isPortrait ? 52 : 62) * Math.max(0.84, s));
   ctx.font = `800 ${fontSize}px "Noto Sans Bengali", sans-serif`;
-  const lines = wrapTextSafely(ctx, title.trim(), w * 0.8, 2);
+  const lines = wrapTextSafely(ctx, headline, w * 0.82, 2);
   const lineH = fontSize * 1.32;
-  const maxW = Math.max(...lines.map((l) => ctx.measureText(l).width), 220 * s);
-  const boxW = Math.min(w * 0.88, maxW + 76 * s);
-  const boxH = lines.length * lineH + 54 * s;
+  const maxW = Math.max(...lines.map((l) => ctx.measureText(l).width), 240 * s);
+  const boxW = Math.min(w * 0.9, maxW + 76 * s);
+  const boxH = lines.length * lineH + 62 * s;
 
-  ctx.fillStyle = 'rgba(15, 23, 42, 0.86)';
-  ctx.strokeStyle = theme.sun;
-  ctx.lineWidth = lw * 1.6;
+  ctx.fillStyle = hasHook ? 'rgba(15, 23, 42, 0.92)' : 'rgba(15, 23, 42, 0.86)';
+  ctx.strokeStyle = hasHook ? '#fb923c' : theme.sun;
+  ctx.lineWidth = lw * 1.7;
   ctx.beginPath();
   ctx.roundRect(-boxW * 0.5, -boxH * 0.5, boxW, boxH, 32 * s);
   ctx.fill();
   ctx.stroke();
 
+  if (hasHook) {
+    // High-contrast Reels hook ribbon above card!
+    const tagFont = Math.round(22 * s);
+    ctx.font = `800 ${tagFont}px "Noto Sans Bengali", sans-serif`;
+    const tagTxt = title.trim() || 'জানেন কি?';
+    const tw = Math.min(boxW * 0.85, ctx.measureText(tagTxt).width + 38 * s);
+    const th = 40 * s;
+    ctx.fillStyle = '#e11d48';
+    ctx.strokeStyle = '#fef08a';
+    ctx.lineWidth = 2.5 * s;
+    ctx.beginPath();
+    ctx.roundRect(-tw * 0.5, -boxH * 0.5 - th * 0.55, tw, th, 20 * s);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#ffffff';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(tagTxt, 0, -boxH * 0.5 - th * 0.05, tw - 18 * s);
+  }
+
+  ctx.font = `800 ${fontSize}px "Noto Sans Bengali", sans-serif`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillStyle = theme.subtitleFill;
@@ -401,17 +602,20 @@ function drawIntroCard(
   }
   ctx.restore();
 
-  // Cheerful waving character below title
   drawCharacter(
     ctx,
     w * 0.5,
     h * (isPortrait ? 0.84 : 0.89),
-    (isPortrait ? 136 : 122) * s,
+    (isPortrait ? 138 : 124) * s,
     character,
-    'wave',
+    hasHook ? 'point' : 'wave',
     t,
     o,
-    lw
+    lw,
+    false,
+    undefined,
+    0.4,
+    hasHook ? 'excited' : 'happy'
   );
 }
 
@@ -629,7 +833,7 @@ export function renderVideoFrame(opts: RenderFrameOptions): number {
     return -1;
   }
 
-  // 1) INTRO TITLE CARD
+  // 1) INTRO TITLE / 3-SECOND VIRAL HOOK CARD
   if (introDur > 0 && t < introDur) {
     drawIntroCard(
       ctx,
@@ -637,6 +841,7 @@ export function renderVideoFrame(opts: RenderFrameOptions): number {
       h,
       t,
       postSettings.title,
+      postSettings.hookText || '',
       postSettings.channelName,
       theme,
       defaultCharacter
@@ -682,15 +887,15 @@ export function renderVideoFrame(opts: RenderFrameOptions): number {
       ? 0.65
       : 0.35;
 
-  // Emotion-driven cinematic camera choreography
+  // Emotion-driven cinematic camera choreography + dynamic shot framing (wide / medium / closeup)
   const cam = getEmotionCamera(activeLine.emotion, activeIdx, lineProgress, t, w, h);
+  const shotZoom = activeLine.shot === 'closeup' ? 0.085 : activeLine.shot === 'wide' ? -0.01 : 0.02;
   const transDur = 0.55;
   const isTransitioning = activeIdx > 0 && lineElapsed < transDur;
   const transP = isTransitioning ? Math.max(0, Math.min(1, lineElapsed / transDur)) : 1;
   const smoothP = transP * transP * (3 - 2 * transP);
   const transStyle = TRANSITIONS[activeIdx % TRANSITIONS.length];
 
-  // Incoming scene transform for dynamic zoom/slide transitions
   const entryZoomBoost =
     isTransitioning && transStyle === 'zoom_through' ? (1 - smoothP) * 0.1 : 0;
   const entrySlideX =
@@ -699,9 +904,21 @@ export function renderVideoFrame(opts: RenderFrameOptions): number {
   ctx.save();
   ctx.translate(w * 0.5 + cam.panX + entrySlideX, h * 0.5 + cam.panY);
   if (cam.rot) ctx.rotate(cam.rot);
-  ctx.scale(cam.zoom + entryZoomBoost, cam.zoom + entryZoomBoost);
+  const activeScale = Math.max(1.0, cam.zoom + shotZoom + entryZoomBoost);
+  ctx.scale(activeScale, activeScale);
   ctx.translate(-w * 0.5, -h * 0.5);
-  drawScene(ctx, activeLine.sceneId, w, h, t, theme, activeChar, talkAmount);
+  drawScene(
+    ctx,
+    activeLine.sceneId,
+    w,
+    h,
+    t,
+    theme,
+    activeChar,
+    talkAmount,
+    activeLine.emotion,
+    activeLine.keyTerm
+  );
   ctx.restore();
 
   // Dynamic rotating scene transitions (crossfade / zoom_through / slide_left / warm_flash)
@@ -720,7 +937,18 @@ export function renderVideoFrame(opts: RenderFrameOptions): number {
       if (prevCam.rot) buffer.ctx.rotate(prevCam.rot);
       buffer.ctx.scale(prevCam.zoom, prevCam.zoom);
       buffer.ctx.translate(-w * 0.5, -h * 0.5);
-      drawScene(buffer.ctx, prevLine.sceneId, w, h, t, theme, prevChar, prevTalk);
+      drawScene(
+        buffer.ctx,
+        prevLine.sceneId,
+        w,
+        h,
+        t,
+        theme,
+        prevChar,
+        prevTalk,
+        prevLine.emotion,
+        prevLine.keyTerm
+      );
       buffer.ctx.restore();
 
       ctx.save();
@@ -749,8 +977,25 @@ export function renderVideoFrame(opts: RenderFrameOptions): number {
     }
   }
 
+  // Subtle cinematic color mood grading
+  const isSciScene =
+    activeLine.sceneId === 'vet_clinic' ||
+    activeLine.sceneId === 'microscope_cell' ||
+    activeLine.sceneId === 'bacteria_virus' ||
+    activeLine.sceneId === 'vaccine_immune' ||
+    activeLine.sceneId === 'animal_anatomy' ||
+    activeLine.sceneId === 'dna_genetics' ||
+    activeLine.sceneId === 'science_lab' ||
+    activeLine.sceneId === 'diagram_board';
+  drawMoodGrade(ctx, w, h, activeLine.emotion, isSciScene);
+
   // Mood-matched atmospheric particle overlay for lively, dynamic cinema feel
   drawAtmosphereParticles(ctx, w, h, t, activeLine.emotion);
+
+  // Floating science / DVM keyTerm explainer callout badge
+  if (activeLine.keyTerm) {
+    drawKeyTermBadge(ctx, activeLine.keyTerm, w, h, lineElapsed, theme);
+  }
 
   // Cute cartoon speech bubble for quoted dialogue!
   if (activeLine.hasDialogue && activeLine.dialogueText) {
@@ -772,17 +1017,30 @@ export function renderVideoFrame(opts: RenderFrameOptions): number {
   ctx.fillStyle = botGrad;
   ctx.fillRect(0, h * 0.72, w, h * 0.28);
 
-  // Karaoke subtitle box with dynamic pop-in and emotion-tinted border
-  drawKaraokeSubtitle(
-    ctx,
-    activeLine.text,
-    lineProgress,
-    w,
-    h,
-    theme,
-    lineElapsed,
-    activeLine.emotion
-  );
+  // Viral Pop-Up Word Subtitles OR Classic Karaoke Bar
+  if (postSettings.subtitleStyle === 'viral_pop') {
+    drawViralPopSubtitle(
+      ctx,
+      activeLine.text,
+      lineProgress,
+      w,
+      h,
+      theme,
+      lineElapsed,
+      activeLine.emotion
+    );
+  } else {
+    drawKaraokeSubtitle(
+      ctx,
+      activeLine.text,
+      lineProgress,
+      w,
+      h,
+      theme,
+      lineElapsed,
+      activeLine.emotion
+    );
+  }
 
   // Optional channel/page watermark
   if (postSettings.channelName.trim()) {

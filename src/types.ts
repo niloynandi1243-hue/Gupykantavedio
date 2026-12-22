@@ -1,12 +1,26 @@
 export type AspectRatio = '16:9' | '9:16';
 
-export type CharacterId = 'rafi' | 'mina' | 'dadu';
+export type CharacterId = 'rafi' | 'mina' | 'dadu' | 'vet';
 
 export type ThemeId = 'provat' | 'sandhya' | 'bangla' | 'akash';
 
 export type BgmMood = 'auto' | 'peaceful' | 'happy' | 'emotional' | 'dreamy';
 
 export type ResolvedBgmMood = Exclude<BgmMood, 'auto'>;
+
+export type ShotAngle = 'wide' | 'medium' | 'closeup';
+
+export type SfxId =
+  | 'none'
+  | 'rain'
+  | 'thunder'
+  | 'heartbeat'
+  | 'celebration'
+  | 'reveal'
+  | 'science_blip'
+  | 'flashback';
+
+export type SubtitleStyle = 'viral_pop' | 'classic';
 
 export type SceneId =
   | 'river'
@@ -36,7 +50,18 @@ export type SceneId =
   | 'campfire'
   | 'clock_time'
   | 'flying_birds'
-  | 'rainbow_meadow';
+  | 'rainbow_meadow'
+  // 10 Science & Veterinary (DVM / GAU) Explainer Scenes
+  | 'vet_clinic'
+  | 'microscope_cell'
+  | 'bacteria_virus'
+  | 'vaccine_immune'
+  | 'animal_anatomy'
+  | 'livestock_farm'
+  | 'poultry_farm'
+  | 'dna_genetics'
+  | 'science_lab'
+  | 'diagram_board';
 
 export interface ThemeConfig {
   id: ThemeId;
@@ -80,6 +105,7 @@ export interface CharacterConfig {
   hasMustache?: boolean;
   hasScarf?: boolean;
   isElder?: boolean;
+  isVet?: boolean;
 }
 
 export interface SceneMeta {
@@ -88,6 +114,7 @@ export interface SceneMeta {
   keywords: string[];
   hasCharacter: boolean;
   mood: ResolvedBgmMood;
+  isScience?: boolean;
 }
 
 export type EmotionId =
@@ -100,7 +127,7 @@ export type EmotionId =
   | 'suspense'
   | 'inspire';
 
-export type SpeakerId = 'narrator' | 'rafi' | 'mina' | 'dadu';
+export type SpeakerId = 'narrator' | 'rafi' | 'mina' | 'dadu' | 'vet';
 
 export interface LineDirection {
   index: number;
@@ -109,6 +136,9 @@ export interface LineDirection {
   speaker: SpeakerId;
   emotion: EmotionId;
   style: string;
+  shot?: ShotAngle;
+  sfx?: SfxId;
+  keyTerm?: string;
 }
 
 export interface StoryLine {
@@ -125,6 +155,9 @@ export interface StoryLine {
   emotion?: EmotionId;
   speaker?: SpeakerId;
   voiceStyle?: string;
+  shot?: ShotAngle;
+  sfx?: SfxId;
+  keyTerm?: string;
 }
 
 export interface PauseSegment {
@@ -152,6 +185,7 @@ export interface AudioAnalysis {
 
 export interface PostSettings {
   title: string;
+  hookText: string;
   showIntro: boolean;
   showOutro: boolean;
   outroText: string;
@@ -159,6 +193,9 @@ export interface PostSettings {
   bgmEnabled: boolean;
   bgmMood: BgmMood;
   bgmVolume: number; // 0..1
+  sfxEnabled: boolean;
+  subtitleStyle: SubtitleStyle;
+  explainerMode: boolean;
 }
 
 export interface ExportSegment {

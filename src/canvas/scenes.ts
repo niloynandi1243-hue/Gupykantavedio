@@ -216,6 +216,87 @@ export const SCENE_CATALOG: SceneMeta[] = [
     hasCharacter: false,
     mood: 'happy',
   },
+  // --- 10 Science & Veterinary (DVM / GAU) Explainer Scenes ---
+  {
+    id: 'vet_clinic',
+    name: 'পশু হাসপাতাল (DVM)',
+    keywords: ['ভেটেরিনারি', 'dvm', 'পশু ডাক্তার', 'পশু হাসপাতাল', 'চিকিৎসা', 'ক্লিনিক', 'রোগী', 'স্টেথোস্কোপ', 'অপারেশন', 'প্রেসক্রিপশন', 'ওষুধ', 'ইনজেকশন', 'গাজীপুর', 'কৃষি বিশ্ববিদ্যালয়', 'প্রাণী চিকিৎসক'],
+    hasCharacter: true,
+    mood: 'peaceful',
+    isScience: true,
+  },
+  {
+    id: 'microscope_cell',
+    name: 'কোষ ও মাইক্রোস্কোপ',
+    keywords: ['কোষ', 'মাইক্রোস্কোপ', 'অণুবীক্ষণ', 'নিউক্লিয়াস', 'মাইটোকন্ড্রিয়া', 'সাইটোপ্লাজম', 'অঙ্গাণু', 'টিস্যু', 'কলা', 'ঝিল্লি', 'প্রোটিন', 'অণু', 'পরমাণু'],
+    hasCharacter: false,
+    mood: 'dreamy',
+    isScience: true,
+  },
+  {
+    id: 'bacteria_virus',
+    name: 'জীবাণু ও ভাইরাস',
+    keywords: ['ব্যাকটেরিয়া', 'ভাইরাস', 'জীবাণু', 'সংক্রমণ', 'রোগ', 'জ্বর', 'প্যারাসাইট', 'পরজীবী', 'ফাঙ্গাস', 'ছত্রাক', 'ইনফেকশন', 'মহামারী', 'খুরা রোগ', 'ফ্লু', 'পোকামাকড়'],
+    hasCharacter: false,
+    mood: 'emotional',
+    isScience: true,
+  },
+  {
+    id: 'vaccine_immune',
+    name: 'ভ্যাকসিন ও রোগপ্রতিরোধ',
+    keywords: ['ভ্যাকসিন', 'টিকা', 'অ্যান্টিবডি', 'রোগপ্রতিরোধ', 'ইমিউনিটি', 'অ্যান্টিবায়োটিক', 'প্রতিরোধ', 'সুরক্ষা', 'ভ্যাকসিনেশন', 'ইমিউন', 'রক্তকণিকা'],
+    hasCharacter: true,
+    mood: 'happy',
+    isScience: true,
+  },
+  {
+    id: 'animal_anatomy',
+    name: 'প্রাণীর শরীর ও হৃৎপিণ্ড',
+    keywords: ['হৃৎপিণ্ড', 'হৃদপিণ্ড', 'রক্ত', 'ফুসফুস', 'পাকস্থলী', 'পরিপাক', 'রুমেন', 'হজম', 'অঙ্গ', 'অ্যানাটমি', 'ফিজিওলজি', 'শ্বাস', 'অক্সিজেন', 'হরমোন', 'স্নায়ু', 'মস্তিষ্ক', 'কিডনি', 'লিভার'],
+    hasCharacter: false,
+    mood: 'peaceful',
+    isScience: true,
+  },
+  {
+    id: 'livestock_farm',
+    name: 'গরুর খামার ও পুষ্টি',
+    keywords: ['গরু', 'গবাদিপশু', 'খামার', 'দুধ', 'গাভী', 'বাছুর', 'ছাগল', 'মহিষ', 'ভেড়া', 'পুষ্টি', 'গোখাদ্য', 'ঘাস', 'খাদ্য', 'ডেইরি', 'পালন', 'কৃষি'],
+    hasCharacter: true,
+    mood: 'happy',
+    isScience: true,
+  },
+  {
+    id: 'poultry_farm',
+    name: 'পোল্ট্রি ও ডিম',
+    keywords: ['মুরগি', 'পোল্ট্রি', 'ডিম', 'হাঁস', 'ব্রয়লার', 'লেয়ার', 'বাচ্চা মুরগি', 'বায়োসিকিউরিটি', 'পোল্ট্রি খামার', 'ফিড'],
+    hasCharacter: true,
+    mood: 'happy',
+    isScience: true,
+  },
+  {
+    id: 'dna_genetics',
+    name: 'ডিএনএ ও জিনতত্ত্ব',
+    keywords: ['ডিএনএ', 'dna', 'rna', 'জিন', 'জিনতত্ত্ব', 'ক্রোমোজোম', 'বংশগতি', 'জেনেটিক্স', 'বিবর্তন', 'প্রজাতি', 'বৈশিষ্ট্য'],
+    hasCharacter: false,
+    mood: 'dreamy',
+    isScience: true,
+  },
+  {
+    id: 'science_lab',
+    name: 'ল্যাবরেটরি ও গবেষণা',
+    keywords: ['বিজ্ঞান', 'ল্যাব', 'ল্যাবরেটরি', 'পরীক্ষাগার', 'গবেষণা', 'রাসায়নিক', 'বিক্রিয়া', 'দ্রবণ', 'টেস্টটিউব', 'বিকার', 'নমুনা', 'পরীক্ষণ', 'আবিষ্কার', 'প্রযুক্তি'],
+    hasCharacter: true,
+    mood: 'dreamy',
+    isScience: true,
+  },
+  {
+    id: 'diagram_board',
+    name: 'সায়েন্স বোর্ড (সহজ ব্যাখ্যা)',
+    keywords: ['কারণ', 'ধাপ', 'নিয়ম', 'সূত্র', 'পার্থক্য', 'উদাহরণ', 'ব্যাখ্যা', 'তত্ত্ব', 'লক্ষণ', 'সমাধান', 'পদ্ধতি', 'কীভাবে', 'কেন'],
+    hasCharacter: true,
+    mood: 'peaceful',
+    isScience: true,
+  },
 ];
 
 export const SCENE_META_MAP: Record<SceneId, SceneMeta> = SCENE_CATALOG.reduce(
@@ -407,7 +488,9 @@ export function drawScene(
   t: number,
   theme: ThemeConfig,
   character: CharacterConfig,
-  talkAmount = 0
+  talkAmount = 0,
+  emotion?: string,
+  keyTerm?: string
 ) {
   const s = getScale(w, h);
   const lw = getOutlineWidth(w, h);
@@ -427,7 +510,8 @@ export function drawScene(
     width,
     flip = false,
     overrideOutfit,
-    localTalk
+    localTalk,
+    localEmo
   ) =>
     drawCharacter(
       c,
@@ -441,7 +525,8 @@ export function drawScene(
       width,
       flip,
       overrideOutfit,
-      localTalk ?? talkAmount
+      localTalk ?? talkAmount,
+      localEmo ?? emotion
     );
 
   ctx.save();
@@ -1721,6 +1806,645 @@ export function drawScene(
           lw * 0.8
         );
       }
+      break;
+    }
+
+    // =========================================================================
+    // 10 SCIENCE & VETERINARY (DVM / GAU) EXPLAINER SCENES
+    // =========================================================================
+
+    case 'vet_clinic': {
+      fillSky(ctx, w, h, '#e0f2fe', '#f0fdfa');
+      // Clean clinic wall stripe & floor
+      ctx.fillStyle = '#0d9488';
+      ctx.fillRect(0, horizonY + 12 * s, w, 12 * s);
+      ctx.fillStyle = '#f1f5f9';
+      ctx.fillRect(0, horizonY + 24 * s, w, h);
+
+      // Medical cross emblem on wall
+      const mx = isPortrait ? w * 0.5 : w * 0.68;
+      const my = h * 0.24;
+      ctx.fillStyle = '#ffffff';
+      ctx.strokeStyle = o;
+      ctx.lineWidth = lw;
+      ctx.beginPath();
+      ctx.arc(mx, my, 46 * s, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#10b981';
+      ctx.fillRect(mx - 10 * s, my - 26 * s, 20 * s, 52 * s);
+      ctx.fillRect(mx - 26 * s, my - 10 * s, 52 * s, 20 * s);
+
+      // Live animated ECG Heartbeat Monitor!
+      const ex = isPortrait ? w * 0.14 : w * 0.42;
+      const ey = h * 0.14;
+      const ew = (isPortrait ? 240 : 210) * s;
+      const eh = 86 * s;
+      ctx.fillStyle = '#0f172a';
+      ctx.strokeStyle = o;
+      ctx.lineWidth = lw;
+      ctx.beginPath();
+      ctx.roundRect(ex, ey, ew, eh, 12 * s);
+      ctx.fill();
+      ctx.stroke();
+      ctx.strokeStyle = '#34d399';
+      ctx.lineWidth = 3.2 * s;
+      ctx.beginPath();
+      for (let i = 0; i <= 40; i++) {
+        const px = ex + 10 * s + ((i / 40) * (ew - 20 * s));
+        const phase = ((i / 40) + t * 0.6) % 1;
+        let spike = 0;
+        if (phase > 0.42 && phase < 0.48) spike = -26 * s;
+        else if (phase >= 0.48 && phase < 0.53) spike = 22 * s;
+        else if (phase >= 0.53 && phase < 0.58) spike = -10 * s;
+        const py = ey + eh * 0.52 + spike;
+        if (i === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.stroke();
+
+      // Exam table + happy spotted cow/calf cartoon
+      const tx = isPortrait ? w * 0.62 : w * 0.68;
+      const ty = horizonY + 56 * s;
+      ctx.fillStyle = '#cbd5e1';
+      ctx.strokeStyle = o;
+      ctx.lineWidth = lw;
+      ctx.beginPath();
+      ctx.roundRect(tx - 108 * s, ty, 216 * s, 22 * s, 8 * s);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillRect(tx - 80 * s, ty + 22 * s, 18 * s, 90 * s);
+      ctx.strokeRect(tx - 80 * s, ty + 22 * s, 18 * s, 90 * s);
+      ctx.fillRect(tx + 62 * s, ty + 22 * s, 18 * s, 90 * s);
+      ctx.strokeRect(tx + 62 * s, ty + 22 * s, 18 * s, 90 * s);
+
+      // Cute calf body breathing gently
+      const br = Math.sin(t * 2.5) * 3 * s;
+      ctx.fillStyle = '#fefce8';
+      ctx.beginPath();
+      ctx.ellipse(tx, ty - 42 * s - br, 62 * s, 40 * s, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#1e293b';
+      ctx.beginPath();
+      ctx.ellipse(tx - 18 * s, ty - 46 * s - br, 16 * s, 12 * s, 0.3, 0, Math.PI * 2);
+      ctx.fill();
+      // Calf head
+      ctx.fillStyle = '#fefce8';
+      ctx.beginPath();
+      ctx.arc(tx + 54 * s, ty - 62 * s - br, 28 * s, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#fda4af';
+      ctx.beginPath();
+      ctx.ellipse(tx + 68 * s, ty - 54 * s - br, 13 * s, 10 * s, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#0f172a';
+      ctx.beginPath();
+      ctx.arc(tx + 50 * s, ty - 68 * s - br, 4 * s, 0, Math.PI * 2);
+      ctx.fill();
+
+      drawActor(ctx, isPortrait ? w * 0.25 : w * 0.28, horizonY + 122 * s, 126 * s, CHARACTER_MAP.vet ?? character, 'point', t, o, lw);
+      break;
+    }
+
+    case 'microscope_cell': {
+      fillSky(ctx, w, h, '#082f49', '#0e7490');
+      // Floating background microscopic dots
+      for (let i = 0; i < 18; i++) {
+        const dx = ((hash(i * 4.3) * w + Math.sin(t * 0.7 + i) * 28) + w) % w;
+        const dy = ((hash(i * 8.1) * h + Math.cos(t * 0.6 + i) * 24) + h) % h;
+        ctx.fillStyle = 'rgba(125,211,252,0.18)';
+        ctx.beginPath();
+        ctx.arc(dx, dy, (6 + (i % 4) * 4) * s, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Giant animal cell cross-section pulsing gently
+      const cx = w * 0.5;
+      const cy = h * 0.44;
+      const pulse = 1 + Math.sin(t * 2) * 0.025;
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.scale(pulse, pulse);
+
+      // Cell membrane glow
+      ctx.fillStyle = 'rgba(56, 189, 248, 0.25)';
+      ctx.beginPath();
+      ctx.arc(0, 0, 178 * s, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Cytoplasm
+      ctx.fillStyle = '#0284c7';
+      ctx.strokeStyle = '#e0f2fe';
+      ctx.lineWidth = lw * 1.4;
+      ctx.beginPath();
+      ctx.arc(0, 0, 152 * s, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      // Mitochondria orbiting gently
+      for (let i = 0; i < 3; i++) {
+        const a = t * 0.35 + (i * Math.PI * 2) / 3;
+        ctx.save();
+        ctx.translate(Math.cos(a) * 98 * s, Math.sin(a) * 90 * s);
+        ctx.rotate(a + 0.6);
+        ctx.fillStyle = '#fb923c';
+        ctx.strokeStyle = o;
+        ctx.lineWidth = lw * 0.8;
+        ctx.beginPath();
+        ctx.ellipse(0, 0, 26 * s, 13 * s, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // Nucleus core
+      ctx.fillStyle = '#7c3aed';
+      ctx.strokeStyle = '#ddd6fe';
+      ctx.lineWidth = lw;
+      ctx.beginPath();
+      ctx.arc(0, 0, 56 * s, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = '#c4b5fd';
+      ctx.beginPath();
+      ctx.arc(-8 * s, -8 * s, 20 * s, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+
+      // Clean Bengali scientific labels
+      ctx.font = `700 ${Math.round(22 * s)}px "Noto Sans Bengali", sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#ffffff';
+      ctx.fillText('নিউক্লিয়াস', cx, cy + 4 * s);
+      ctx.fillText('মাইটোকন্ড্রিয়া', cx + (isPortrait ? 130 : 210) * s, cy - 68 * s);
+      ctx.fillText('কোষঝিল্লি', cx - (isPortrait ? 120 : 210) * s, cy + 88 * s);
+      break;
+    }
+
+    case 'bacteria_virus': {
+      fillSky(ctx, w, h, '#3b0764', '#881337');
+      // Animated spiky virus particles drifting
+      const viruses = [
+        { x: 0.25, y: 0.3, r: 44, col: '#f43f5e' },
+        { x: 0.72, y: 0.26, r: 34, col: '#fb7185' },
+        { x: 0.56, y: 0.54, r: 52, col: '#e11d48' },
+      ];
+      viruses.forEach((v, idx) => {
+        const vx = w * v.x + Math.sin(t * 1.4 + idx * 2) * 26 * s;
+        const vy = h * v.y + Math.cos(t * 1.1 + idx * 1.7) * 20 * s;
+        ctx.save();
+        ctx.translate(vx, vy);
+        ctx.rotate(t * (idx % 2 === 0 ? 0.5 : -0.4));
+        const r = v.r * s;
+        ctx.strokeStyle = '#fecdd3';
+        ctx.lineWidth = lw;
+        for (let sp = 0; sp < 10; sp++) {
+          const a = (sp * Math.PI * 2) / 10;
+          ctx.beginPath();
+          ctx.moveTo(Math.cos(a) * r * 0.85, Math.sin(a) * r * 0.85);
+          ctx.lineTo(Math.cos(a) * r * 1.32, Math.sin(a) * r * 1.32);
+          ctx.stroke();
+          ctx.fillStyle = '#fde047';
+          ctx.beginPath();
+          ctx.arc(Math.cos(a) * r * 1.34, Math.sin(a) * r * 1.34, 5.5 * s, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.fillStyle = v.col;
+        ctx.strokeStyle = o;
+        ctx.beginPath();
+        ctx.arc(0, 0, r, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        // Mischievous cartoon eyes
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.arc(-r * 0.28, -r * 0.1, r * 0.18, 0, Math.PI * 2);
+        ctx.arc(r * 0.28, -r * 0.1, r * 0.18, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#0f172a';
+        ctx.beginPath();
+        ctx.arc(-r * 0.26, -r * 0.1, r * 0.08, 0, Math.PI * 2);
+        ctx.arc(r * 0.3, -r * 0.1, r * 0.08, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      });
+
+      // Wiggling green rod bacteria
+      for (let b = 0; b < 3; b++) {
+        const bx = w * (0.18 + b * 0.32) + Math.cos(t * 2 + b) * 18 * s;
+        const by = h * 0.62 + Math.sin(t * 2.5 + b) * 14 * s;
+        ctx.save();
+        ctx.translate(bx, by);
+        ctx.rotate(Math.sin(t * 2 + b) * 0.35);
+        ctx.fillStyle = '#84cc16';
+        ctx.strokeStyle = o;
+        ctx.lineWidth = lw;
+        ctx.beginPath();
+        ctx.roundRect(-34 * s, -14 * s, 68 * s, 28 * s, 14 * s);
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+      }
+      break;
+    }
+
+    case 'vaccine_immune': {
+      fillSky(ctx, w, h, '#064e3b', '#047857');
+      // Radiant protective shield in center!
+      const sx = w * 0.54;
+      const sy = h * 0.42;
+      const glow = 1 + Math.sin(t * 3.5) * 0.05;
+      ctx.save();
+      ctx.translate(sx, sy);
+      ctx.scale(glow, glow);
+      ctx.fillStyle = 'rgba(52, 211, 153, 0.24)';
+      ctx.beginPath();
+      ctx.arc(0, 0, 142 * s, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#10b981';
+      ctx.strokeStyle = '#d1fae5';
+      ctx.lineWidth = lw * 1.4;
+      ctx.beginPath();
+      ctx.moveTo(0, -108 * s);
+      ctx.lineTo(86 * s, -68 * s);
+      ctx.quadraticCurveTo(86 * s, 52 * s, 0, 114 * s);
+      ctx.quadraticCurveTo(-86 * s, 52 * s, -86 * s, -68 * s);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      // White checkmark inside shield
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 14 * s;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.beginPath();
+      ctx.moveTo(-34 * s, 4 * s);
+      ctx.lineTo(-8 * s, 32 * s);
+      ctx.lineTo(40 * s, -26 * s);
+      ctx.stroke();
+      ctx.restore();
+
+      // Y-shaped antibodies orbiting the shield
+      for (let i = 0; i < 6; i++) {
+        const a = t * 0.9 + (i * Math.PI * 2) / 6;
+        const ax = sx + Math.cos(a) * 162 * s;
+        const ay = sy + Math.sin(a) * 145 * s;
+        ctx.save();
+        ctx.translate(ax, ay);
+        ctx.rotate(a + Math.PI * 0.5);
+        ctx.strokeStyle = '#fde047';
+        ctx.lineWidth = 5 * s;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(0, 14 * s);
+        ctx.lineTo(0, -2 * s);
+        ctx.lineTo(-12 * s, -14 * s);
+        ctx.moveTo(0, -2 * s);
+        ctx.lineTo(12 * s, -14 * s);
+        ctx.stroke();
+        ctx.restore();
+      }
+      drawActor(ctx, isPortrait ? w * 0.24 : w * 0.22, horizonY + 122 * s, 118 * s, CHARACTER_MAP.vet ?? character, 'present', t, o, lw);
+      break;
+    }
+
+    case 'animal_anatomy': {
+      fillSky(ctx, w, h, '#1e1b4b', '#312e81');
+      const cx = w * 0.5;
+      const cy = h * 0.44;
+      // Clean translucent animal body outline
+      ctx.fillStyle = 'rgba(226, 232, 240, 0.16)';
+      ctx.strokeStyle = '#93c5fd';
+      ctx.lineWidth = lw;
+      ctx.beginPath();
+      ctx.roundRect(cx - 190 * s, cy - 86 * s, 360 * s, 172 * s, 68 * s);
+      ctx.fill();
+      ctx.stroke();
+
+      // Breathing Lungs (light cyan)
+      const lungScale = 1 + Math.sin(t * 2.4) * 0.1;
+      ctx.save();
+      ctx.translate(cx - 56 * s, cy - 12 * s);
+      ctx.scale(lungScale, lungScale);
+      ctx.fillStyle = '#38bdf8';
+      ctx.strokeStyle = '#e0f2fe';
+      ctx.beginPath();
+      ctx.ellipse(-20 * s, 0, 26 * s, 44 * s, -0.15, 0, Math.PI * 2);
+      ctx.ellipse(20 * s, 0, 26 * s, 44 * s, 0.15, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+
+      // Beating Heart (lub-dub!)
+      const beatPhase = (t * 1.4) % 1;
+      const beat = beatPhase < 0.14 ? 1.18 : beatPhase < 0.26 ? 1.09 : 1.0;
+      ctx.save();
+      ctx.translate(cx + 22 * s, cy + 4 * s);
+      ctx.scale(beat, beat);
+      drawHeart(ctx, 0, 0, 48 * s, '#f43f5e', '#fecdd3', lw * 0.9);
+      ctx.restore();
+
+      // Digestive rumen / stomach glow
+      ctx.fillStyle = '#f59e0b';
+      ctx.strokeStyle = '#fef3c7';
+      ctx.beginPath();
+      ctx.ellipse(cx + 104 * s, cy + 16 * s, 42 * s, 32 * s, 0.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      // Labels
+      ctx.font = `700 ${Math.round(21 * s)}px "Noto Sans Bengali", sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#ffffff';
+      ctx.fillText('ফুসফুস', cx - 56 * s, cy + 68 * s);
+      ctx.fillText('হৃৎপিণ্ড', cx + 22 * s, cy + 72 * s);
+      ctx.fillText('পাকস্থলী', cx + 104 * s, cy + 72 * s);
+      break;
+    }
+
+    case 'livestock_farm': {
+      fillSky(ctx, w, h, theme.skyTop, theme.skyBottom);
+      drawSunWithRays(ctx, w * 0.8, h * 0.18, 46 * s, t, theme.sun, o, lw, 10);
+      drawCloud(ctx, ((w * 0.2 + t * 18) % (w + 220)) - 110, h * 0.2, 48 * s, '#ffffff', o, lw);
+      drawHills(ctx, w, h, horizonY + 30 * s, 22 * s, 0.005, 0.8, theme.grass, o, lw);
+
+      // Cute red dairy barn
+      const bx = isPortrait ? w * 0.7 : w * 0.74;
+      const by = horizonY + 46 * s;
+      ctx.fillStyle = '#dc2626';
+      ctx.strokeStyle = o;
+      ctx.lineWidth = lw;
+      ctx.beginPath();
+      ctx.rect(bx - 88 * s, by - 92 * s, 176 * s, 92 * s);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#7f1d1d';
+      ctx.beginPath();
+      ctx.moveTo(bx - 102 * s, by - 90 * s);
+      ctx.lineTo(bx, by - 148 * s);
+      ctx.lineTo(bx + 102 * s, by - 90 * s);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(bx - 30 * s, by - 58 * s, 60 * s, 58 * s);
+      ctx.strokeRect(bx - 30 * s, by - 58 * s, 60 * s, 58 * s);
+
+      // Happy Holstein cow munching
+      const cowX = isPortrait ? w * 0.42 : w * 0.46;
+      const cowY = horizonY + 78 * s;
+      const munch = Math.sin(t * 4) * 4 * s;
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.ellipse(cowX, cowY - 38 * s, 56 * s, 36 * s, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#0f172a';
+      ctx.beginPath();
+      ctx.arc(cowX - 18 * s, cowY - 42 * s, 14 * s, 0, Math.PI * 2);
+      ctx.arc(cowX + 16 * s, cowY - 32 * s, 11 * s, 0, Math.PI * 2);
+      ctx.fill();
+      // Legs
+      ctx.fillStyle = '#ffffff';
+      [-34, -14, 14, 34].forEach((lx) => {
+        ctx.fillRect(cowX + lx * s - 5 * s, cowY - 12 * s, 10 * s, 38 * s);
+        ctx.strokeRect(cowX + lx * s - 5 * s, cowY - 12 * s, 10 * s, 38 * s);
+      });
+      // Head
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.arc(cowX + 54 * s, cowY - 52 * s + munch, 24 * s, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#fda4af';
+      ctx.beginPath();
+      ctx.ellipse(cowX + 66 * s, cowY - 44 * s + munch, 12 * s, 9 * s, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      drawActor(ctx, isPortrait ? w * 0.2 : w * 0.22, horizonY + 122 * s, 114 * s, character, 'wave', t, o, lw);
+      break;
+    }
+
+    case 'poultry_farm': {
+      fillSky(ctx, w, h, '#fef9c3', '#fde68a');
+      drawHills(ctx, w, h, horizonY + 34 * s, 16 * s, 0.006, 0.4, '#84cc16', o, lw);
+      // 3 Cute animated hens & golden eggs!
+      const count = isPortrait ? 2 : 3;
+      for (let i = 0; i < count; i++) {
+        const hx = w * (isPortrait ? 0.48 + i * 0.24 : 0.4 + i * 0.18);
+        const hy = horizonY + 74 * s;
+        const peck = Math.abs(Math.sin(t * 5 + i * 1.4)) * 10 * s;
+        ctx.fillStyle = i % 2 === 0 ? '#ffffff' : '#fef3c7';
+        ctx.strokeStyle = o;
+        ctx.lineWidth = lw;
+        ctx.beginPath();
+        ctx.ellipse(hx, hy, 32 * s, 26 * s, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        // Comb
+        ctx.fillStyle = '#ef4444';
+        ctx.beginPath();
+        ctx.arc(hx + 22 * s, hy - 28 * s + peck, 9 * s, 0, Math.PI * 2);
+        ctx.fill();
+        // Beak
+        ctx.fillStyle = '#f59e0b';
+        ctx.beginPath();
+        ctx.moveTo(hx + 30 * s, hy - 14 * s + peck);
+        ctx.lineTo(hx + 46 * s, hy - 8 * s + peck);
+        ctx.lineTo(hx + 30 * s, hy - 2 * s + peck);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+        // Egg beside hen
+        ctx.fillStyle = '#fef9c3';
+        ctx.beginPath();
+        ctx.ellipse(hx - 40 * s, hy + 18 * s, 11 * s, 14 * s, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
+      drawActor(ctx, isPortrait ? w * 0.22 : w * 0.2, horizonY + 120 * s, 114 * s, character, 'present', t, o, lw);
+      break;
+    }
+
+    case 'dna_genetics': {
+      fillSky(ctx, w, h, '#0f172a', '#312e81');
+      // Rotating glowing 3D double helix!
+      const cx = w * 0.5;
+      const topY = h * 0.16;
+      const botY = h * 0.72;
+      const steps = 18;
+      const colors = ['#f43f5e', '#38bdf8', '#facc15', '#34d399'];
+      for (let i = 0; i < steps; i++) {
+        const p = i / (steps - 1);
+        const y = topY + p * (botY - topY);
+        const angle = t * 2.1 + p * Math.PI * 3.2;
+        const dx = Math.sin(angle) * (isPortrait ? 95 : 135) * s;
+        const x1 = cx + dx;
+        const x2 = cx - dx;
+
+        // Base pair rung
+        ctx.strokeStyle = colors[i % colors.length];
+        ctx.lineWidth = 6 * s;
+        ctx.beginPath();
+        ctx.moveTo(x1, y);
+        ctx.lineTo(x2, y);
+        ctx.stroke();
+
+        // Backbone nodes
+        ctx.fillStyle = '#38bdf8';
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 2.5 * s;
+        ctx.beginPath();
+        ctx.arc(x1, y, 10 * s, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.fillStyle = '#f472b6';
+        ctx.beginPath();
+        ctx.arc(x2, y, 10 * s, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
+      ctx.font = `800 ${Math.round(28 * s)}px "Noto Sans Bengali", sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#fde047';
+      ctx.fillText('DNA ও জিনতত্ত্ব', cx, h * 0.1);
+      break;
+    }
+
+    case 'science_lab': {
+      fillSky(ctx, w, h, '#e0f2fe', '#dbeafe');
+      // Lab bench
+      ctx.fillStyle = '#475569';
+      ctx.fillRect(0, horizonY + 34 * s, w, h);
+      ctx.fillStyle = '#64748b';
+      ctx.fillRect(0, horizonY + 24 * s, w, 14 * s);
+
+      // Bubbling Erlenmeyer Flasks!
+      const flasks = [
+        { x: 0.44, col: '#10b981' },
+        { x: 0.62, col: '#f59e0b' },
+        { x: 0.78, col: '#8b5cf6' },
+      ];
+      flasks.forEach((f, idx) => {
+        const fx = w * f.x;
+        const fy = horizonY + 26 * s;
+        // Rising bubbles
+        for (let b = 0; b < 4; b++) {
+          const bp = (t * 0.9 + idx * 0.3 + b * 0.25) % 1;
+          ctx.fillStyle = f.col;
+          ctx.globalAlpha = 1 - bp;
+          ctx.beginPath();
+          ctx.arc(fx + Math.sin(t * 4 + b) * 12 * s, fy - 96 * s - bp * 78 * s, (6 + b * 2) * s, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.globalAlpha = 1;
+        // Flask outline
+        ctx.fillStyle = '#e0f2fe';
+        ctx.strokeStyle = o;
+        ctx.lineWidth = lw;
+        ctx.beginPath();
+        ctx.moveTo(fx - 16 * s, fy - 96 * s);
+        ctx.lineTo(fx - 16 * s, fy - 58 * s);
+        ctx.lineTo(fx - 46 * s, fy);
+        ctx.lineTo(fx + 46 * s, fy);
+        ctx.lineTo(fx + 16 * s, fy - 58 * s);
+        ctx.lineTo(fx + 16 * s, fy - 96 * s);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+
+        // Colored liquid inside
+        ctx.fillStyle = f.col;
+        ctx.beginPath();
+        ctx.moveTo(fx - 26 * s, fy - 38 * s);
+        ctx.lineTo(fx - 42 * s, fy - 4 * s);
+        ctx.lineTo(fx + 42 * s, fy - 4 * s);
+        ctx.lineTo(fx + 26 * s, fy - 38 * s);
+        ctx.closePath();
+        ctx.fill();
+      });
+
+      drawActor(ctx, isPortrait ? w * 0.2 : w * 0.22, horizonY + 122 * s, 118 * s, CHARACTER_MAP.vet ?? character, 'point', t, o, lw);
+      break;
+    }
+
+    case 'diagram_board': {
+      fillSky(ctx, w, h, '#f8fafc', '#e2e8f0');
+      // Big green/teal chalkboard centerpiece!
+      const bw = isPortrait ? w * 0.86 : w * 0.58;
+      const bh = isPortrait ? h * 0.34 : h * 0.52;
+      const bx = isPortrait ? (w - bw) * 0.5 : w * 0.36;
+      const by = isPortrait ? h * 0.14 : h * 0.16;
+
+      ctx.fillStyle = '#0f766e';
+      ctx.strokeStyle = '#92400e';
+      ctx.lineWidth = lw * 3;
+      ctx.beginPath();
+      ctx.roundRect(bx, by, bw, bh, 18 * s);
+      ctx.fill();
+      ctx.stroke();
+
+      // Inner crisp border
+      ctx.strokeStyle = 'rgba(255,255,255,0.28)';
+      ctx.lineWidth = 2 * s;
+      ctx.beginPath();
+      ctx.roundRect(bx + 12 * s, by + 12 * s, bw - 24 * s, bh - 24 * s, 10 * s);
+      ctx.stroke();
+
+      // Animated key term header + 3 pulsing concept flow nodes
+      ctx.font = `800 ${Math.round(28 * s)}px "Noto Sans Bengali", sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#fde047';
+      ctx.fillText(keyTerm?.trim() || 'সহজ বৈজ্ঞানিক ব্যাখ্যা', bx + bw * 0.5, by + 56 * s);
+
+      const nodeY = by + bh * 0.58;
+      const steps = ['কারণ', 'প্রক্রিয়া', 'ফলাফল'];
+      const nodeColors = ['#38bdf8', '#fb923c', '#34d399'];
+      steps.forEach((label, idx) => {
+        const nx = bx + bw * (0.22 + idx * 0.28);
+        const pop = 1 + Math.max(0, Math.sin(t * 2.5 - idx * 1.1)) * 0.1;
+        ctx.save();
+        ctx.translate(nx, nodeY);
+        ctx.scale(pop, pop);
+        ctx.fillStyle = nodeColors[idx];
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 3 * s;
+        ctx.beginPath();
+        ctx.arc(0, 0, 38 * s, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.font = `700 ${Math.round(18 * s)}px "Noto Sans Bengali", sans-serif`;
+        ctx.fillStyle = '#0f172a';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(label, 0, 2 * s);
+        ctx.restore();
+        if (idx < 2) {
+          ctx.strokeStyle = '#fde047';
+          ctx.lineWidth = 4 * s;
+          ctx.beginPath();
+          ctx.moveTo(nx + 44 * s, nodeY);
+          ctx.lineTo(nx + bw * 0.28 - 44 * s, nodeY);
+          ctx.stroke();
+        }
+      });
+
+      drawActor(
+        ctx,
+        isPortrait ? w * 0.24 : w * 0.2,
+        horizonY + 122 * s,
+        122 * s,
+        CHARACTER_MAP.vet ?? character,
+        'point',
+        t,
+        o,
+        lw
+      );
       break;
     }
   }
