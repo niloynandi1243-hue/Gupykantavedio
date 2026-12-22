@@ -1,0 +1,1720 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Download,
+  FileText,
+  Film,
+  Image as ImageIcon,
+  MonitorPlay,
+  Music,
+  Play,
+  RefreshCw,
+  Share2,
+  Smartphone,
+  Sparkles,
+  Trash2,
+  Upload,
+  Volume2,
+  VolumeX,
+  X,
+} from 'lucide-react';
+import {
+  AspectRatio,
+  AudioAnalysis,
+  BgmMood,
+  CharacterId,
+  ChunkAnchor,
+  EmotionId,
+  LineDirection,
+  PostSettings,
+  SceneId,
+  SpeakerId,
+  ThemeId,
+} from './types';
+import { CHARACTER_MAP, CHARACTERS, SAMPLE_STORY, THEME_MAP, THEMES } from './data/themes';
+import {
+  analyzeAudioFile,
+  buildExportSegments,
+  buildStoryTimeline,
+  formatBnTime,
+  makeLineOverrideKey,
+  MAX_VIDEO_DURATION_SEC,
+  splitStoryIntoLines,
+  toBnDigits,
+} from './utils/storyParser';
+import { SCENE_CATALOG, SCENE_META_MAP } from './canvas/scenes';
+import { ExportResult, exportStoryVideo } from './utils/videoExporter';
+import { getTimelineOffsets } from './canvas/frameRenderer';
+import { downloadSrtFile, downloadThumbnailPng } from './utils/exportExtras';
+import {
+  AI_VOICE_PRESETS,
+  AiVoicePresetId,
+  analyzeStoryWithAI,
+  detectEmotionLocal,
+  EMOTION_LABELS_BN,
+  generateStoryAiVoice,
+  SPEAKER_LABELS_BN,
+} from './utils/aiVoice';
+import { StudioPreview } from './components/StudioPreview';
+import { CharacterThumbnail } from './components/CharacterThumbnail';
+import { MicRecorder } from './components/MicRecorder';
+
+const STORAGE_KEY = 'golpo_video_draft_v2';
+
+const DEFAULT_POST_SETTINGS: PostSettings = {
+  title: 'গ্রামের ছোট্ট স্বপ্ন',
+  showIntro: true,
+  showOutro: true,
+  outroText: 'ভালো লাগলে লাইক, শেয়ার ও ফলো করুন!',
+  channelName: '',
+  bgmEnabled: true,
+  bgmMood: 'auto',
+  bgmVolume: 0.28,
+};
+
+const BGM_MOOD_OPTIONS: Array<{ id: BgmMood; label: string }> = [
+  { id: 'auto', label: 'স্বয়ংক্রিয় (দৃশ্য অনুযায়ী)' },
+  { id: 'peaceful', label: 'শান্ত ও গ্রামীণ' },
+  { id: 'happy', label: 'আনন্দময়' },
+  { id: 'emotional', label: 'আবেগঘন' },
+  { id: 'dreamy', label: 'স্বপ্নময় ও রাতের' },
+];
+
+type AiDirectionEntry = {
+  sceneId: SceneId;
+  characterId: CharacterId;
+  speaker: SpeakerId;
+  emotion: EmotionId;
+  style: string;
+};
+
+type AiDirectionMap = Record<string, AiDirectionEntry>;
+
+function computeLineKeys(lines: string[]): string[] {
+  const counts = new Map<string, number>();
+  return lines.map((text) => {
+    const baseKey = makeLineOverrideKey(text);
+    const occ = counts.get(baseKey) ?? 0;
+    counts.set(baseKey, occ + 1);
+    return occ === 0 ? baseKey : `${baseKey}_${occ}`;
+  });
+}
+
+function mapDirectionsByKey(lines: string[], directions: LineDirection[]): AiDirectionMap {
+  const keys = computeLineKeys(lines);
+  const out: AiDirectionMap = {};
+  for (const d of directions) {
+    const k = keys[d.index];
+    if (!k) continue;
+    out[k] = {
+      sceneId: d.sceneId,
+      characterId: d.characterId,
+      speaker: d.speaker,
+      emotion: d.emotion,
+      style: d.style,
+    };
+  }
+  return out;
+}
+
+const EMOTION_BADGE_CLASS: Record<EmotionId, string> = {
+  calm: 'bg-slate-100 text-slate-700',
+  happy: 'bg-amber-100 text-amber-800',
+  sad: 'bg-sky-100 text-sky-800',
+  regret: 'bg-violet-100 text-violet-800',
+  excited: 'bg-orange-100 text-orange-800',
+  love: 'bg-rose-100 text-rose-800',
+  suspense: 'bg-red-100 text-red-800',
+  inspire: 'bg-emerald-100 text-emerald-800',
+};
+
+interface SavedDraft {
+  storyText?: string;
+  aspectRatio?: AspectRatio;
+  characterId?: CharacterId;
+  themeId?: ThemeId;
+  sceneOverrides?: Record<string, SceneId>;
+  characterOverrides?: Record<string, CharacterId>;
+  postSettings?: Partial<PostSettings>;
+}
+
+function loadSavedDraft(): SavedDraft {
+  try {
+    const raw = window.localStorage.getItem(STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as SavedDraft;
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+export default function App() {
+  const initialDraft = useMemo(() => loadSavedDraft(), []);
+
+  const [storyText, setStoryText] = useState<string>(
+    typeof initialDraft.storyText === 'string' ? initialDraft.storyText : SAMPLE_STORY
+  );
+  const [aspectRatio, setAspectRatio] = useState<AspectRatio>(
+    initialDraft.aspectRatio === '9:16' ? '9:16' : '16:9'
+  );
+  const [characterId, setCharacterId] = useState<CharacterId>(
+    initialDraft.characterId && CHARACTER_MAP[initialDraft.characterId]
+      ? initialDraft.characterId
+      : 'rafi'
+  );
+  const [themeId, setThemeId] = useState<ThemeId>(
+    initialDraft.themeId && THEME_MAP[initialDraft.themeId]
+      ? initialDraft.themeId
+      : 'provat'
+  );
+  const [sceneOverrides, setSceneOverrides] = useState<Record<string, SceneId>>(
+    initialDraft.sceneOverrides && typeof initialDraft.sceneOverrides === 'object'
+      ? initialDraft.sceneOverrides
+      : {}
+  );
+  const [characterOverrides, setCharacterOverrides] = useState<Record<string, CharacterId>>(
+    initialDraft.characterOverrides && typeof initialDraft.characterOverrides === 'object'
+      ? initialDraft.characterOverrides
+      : {}
+  );
+  const [postSettings, setPostSettings] = useState<PostSettings>({
+    ...DEFAULT_POST_SETTINGS,
+    ...(initialDraft.postSettings ?? {}),
+  });
+
+  // Audio state
+  const [audioFileName, setAudioFileName] = useState<string | null>(null);
+  const [audioUrl, setAudioUrl] = useState<string | null>(null);
+  const [audioBuffer, setAudioBuffer] = useState<AudioBuffer | null>(null);
+  const [audioAnalysis, setAudioAnalysis] = useState<AudioAnalysis | null>(null);
+  const [audioStorySnapshot, setAudioStorySnapshot] = useState<string | null>(null);
+  const [isAnalyzingAudio, setIsAnalyzingAudio] = useState(false);
+
+  // Server-side Bengali AI Voice & Smart Story Director state
+  const [aiVoiceId, setAiVoiceId] = useState<AiVoicePresetId>('auto');
+  const [aiDirections, setAiDirections] = useState<AiDirectionMap>({});
+  const [aiDirectionsSnapshot, setAiDirectionsSnapshot] = useState<string | null>(null);
+  const [isAnalyzingStory, setIsAnalyzingStory] = useState(false);
+  const [isGeneratingVoice, setIsGeneratingVoice] = useState(false);
+  const [voiceProgress, setVoiceProgress] = useState<{ done: number; total: number }>({
+    done: 0,
+    total: 0,
+  });
+  const [voiceStatusLabel, setVoiceStatusLabel] = useState<string>('');
+  const voiceAbortRef = useRef<AbortController | null>(null);
+
+  // Preview & jump state
+  const [playTrigger, setPlayTrigger] = useState(0);
+  const [activeLineJump, setActiveLineJump] = useState<{ lineIndex: number; nonce: number } | null>(null);
+
+  // Export state
+  const [selectedSegmentId, setSelectedSegmentId] = useState<string>('full');
+  const [isExporting, setIsExporting] = useState(false);
+  const [exportProgress, setExportProgress] = useState(0);
+  const [exportElapsed, setExportElapsed] = useState(0);
+  const [exportTargetDuration, setExportTargetDuration] = useState(0);
+  const [exportResult, setExportResult] = useState<ExportResult | null>(null);
+  const abortControllerRef = useRef<AbortController | null>(null);
+
+  // Feedback
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const previewSectionRef = useRef<HTMLElement | null>(null);
+  const exportResultRef = useRef<HTMLDivElement | null>(null);
+  const audioUrlRef = useRef<string | null>(null);
+  const exportUrlRef = useRef<string | null>(null);
+
+  audioUrlRef.current = audioUrl;
+  exportUrlRef.current = exportResult?.url ?? null;
+
+  const activeTheme = THEME_MAP[themeId];
+  const activeCharacter = CHARACTER_MAP[characterId];
+
+  // Auto-save draft to localStorage
+  useEffect(() => {
+    try {
+      const payload: SavedDraft = {
+        storyText,
+        aspectRatio,
+        characterId,
+        themeId,
+        sceneOverrides,
+        characterOverrides,
+        postSettings,
+      };
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
+    } catch {
+      // Ignore storage errors
+    }
+  }, [storyText, aspectRatio, characterId, themeId, sceneOverrides, characterOverrides, postSettings]);
+
+  // Clean up blob URLs strictly on unmount
+  useEffect(() => {
+    return () => {
+      if (audioUrlRef.current) URL.revokeObjectURL(audioUrlRef.current);
+      if (exportUrlRef.current) URL.revokeObjectURL(exportUrlRef.current);
+    };
+  }, []);
+
+  const invalidateExport = useCallback(() => {
+    setExportResult((prev) => {
+      if (prev?.url) URL.revokeObjectURL(prev.url);
+      return null;
+    });
+  }, []);
+
+  // Split lines & compute synchronized timeline with auto per-line characters
+  const splitLines = useMemo(() => splitStoryIntoLines(storyText), [storyText]);
+
+  const timelineLines = useMemo(
+    () =>
+      buildStoryTimeline(
+        splitLines,
+        audioAnalysis,
+        characterId,
+        sceneOverrides,
+        characterOverrides,
+        aiDirections
+      ),
+    [splitLines, audioAnalysis, characterId, sceneOverrides, characterOverrides, aiDirections]
+  );
+
+  const storyDuration = useMemo(() => {
+    if (audioAnalysis && audioAnalysis.duration > 0) {
+      return audioAnalysis.duration;
+    }
+    if (timelineLines.length === 0) return 0;
+    return timelineLines[timelineLines.length - 1].end;
+  }, [audioAnalysis, timelineLines]);
+
+  const { totalDuration } = useMemo(
+    () => getTimelineOffsets(postSettings, storyDuration),
+    [postSettings, storyDuration]
+  );
+
+  const isOverMaxDuration = totalDuration > MAX_VIDEO_DURATION_SEC + 1;
+
+  const exportSegments = useMemo(
+    () => buildExportSegments(totalDuration),
+    [totalDuration]
+  );
+
+  const activeSegment = useMemo(() => {
+    return (
+      exportSegments.find((s) => s.id === selectedSegmentId) ??
+      exportSegments[0] ?? {
+        id: 'full',
+        label: 'পূর্ণ ভিডিও',
+        start: 0,
+        end: totalDuration,
+      }
+    );
+  }, [exportSegments, selectedSegmentId, totalDuration]);
+
+  useEffect(() => {
+    if (!exportSegments.some((s) => s.id === selectedSegmentId)) {
+      setSelectedSegmentId('full');
+    }
+  }, [exportSegments, selectedSegmentId]);
+
+  const updatePostSettings = (patch: Partial<PostSettings>) => {
+    setPostSettings((prev) => ({ ...prev, ...patch }));
+    invalidateExport();
+  };
+
+  // Editing story preserves stable text-keyed manual overrides!
+  const handleStoryChange = (value: string) => {
+    setStoryText(value);
+    invalidateExport();
+    setErrorMsg(null);
+  };
+
+  const handleLoadSample = () => {
+    setStoryText(SAMPLE_STORY);
+    setSceneOverrides({});
+    setCharacterOverrides({});
+    setAiDirections({});
+    setAiDirectionsSnapshot(null);
+    invalidateExport();
+    setErrorMsg(null);
+  };
+
+  const handleClearStory = () => {
+    setStoryText('');
+    setSceneOverrides({});
+    setCharacterOverrides({});
+    setAiDirections({});
+    setAiDirectionsSnapshot(null);
+    invalidateExport();
+    setErrorMsg(null);
+  };
+
+  const loadAudioBlob = async (
+    blob: Blob,
+    displayName: string,
+    chunkAnchors?: ChunkAnchor[],
+    storySnapshot?: string
+  ) => {
+    setErrorMsg(null);
+    setIsAnalyzingAudio(true);
+    try {
+      const { buffer, analysis } = await analyzeAudioFile(blob, chunkAnchors);
+      if (audioUrlRef.current) URL.revokeObjectURL(audioUrlRef.current);
+      const nextUrl = URL.createObjectURL(blob);
+      setAudioUrl(nextUrl);
+      setAudioBuffer(buffer);
+      setAudioAnalysis(analysis);
+      setAudioFileName(displayName);
+      setAudioStorySnapshot(storySnapshot ?? storyText.trim());
+      invalidateExport();
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : 'অডিও ফাইলটি লোড করতে সমস্যা হয়েছে। অনুগ্রহ করে সঠিক MP3 ফাইল দিন।'
+      );
+    } finally {
+      setIsAnalyzingAudio(false);
+    }
+  };
+
+  const handleAudioUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    await loadAudioBlob(file, file.name);
+    if (fileInputRef.current) fileInputRef.current.value = '';
+  };
+
+  const handleRemoveAudio = () => {
+    if (audioUrlRef.current) URL.revokeObjectURL(audioUrlRef.current);
+    setAudioUrl(null);
+    setAudioBuffer(null);
+    setAudioAnalysis(null);
+    setAudioFileName(null);
+    setAudioStorySnapshot(null);
+    invalidateExport();
+    setErrorMsg(null);
+  };
+
+  const handleAnalyzeStory = async (): Promise<AiDirectionMap | null> => {
+    if (splitLines.length === 0) {
+      setErrorMsg('দৃশ্য, চরিত্র ও আবেগ সাজানোর আগে একটি বাংলা গল্প লিখুন।');
+      return null;
+    }
+    const snapshot = storyText.trim();
+    setErrorMsg(null);
+    setIsAnalyzingStory(true);
+    try {
+      const dirs = await analyzeStoryWithAI(splitLines);
+      const nextMap = mapDirectionsByKey(splitLines, dirs);
+      setAiDirections(nextMap);
+      setAiDirectionsSnapshot(snapshot);
+      invalidateExport();
+      return nextMap;
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : 'গল্প বিশ্লেষণ করা যায়নি। অনুগ্রহ করে আবার চেষ্টা করুন।'
+      );
+      return null;
+    } finally {
+      setIsAnalyzingStory(false);
+    }
+  };
+
+  const handleGenerateAiVoice = async () => {
+    if (splitLines.length === 0) {
+      setErrorMsg('অটো ভয়েস তৈরি করার আগে অনুগ্রহ করে একটি বাংলা গল্প লিখুন।');
+      return;
+    }
+    const snapshot = storyText.trim();
+    setErrorMsg(null);
+    setIsGeneratingVoice(true);
+    setVoiceProgress({ done: 0, total: 1 });
+    const controller = new AbortController();
+    voiceAbortRef.current = controller;
+
+    try {
+      let activeDirections = aiDirections;
+      const needsAnalysis =
+        aiDirectionsSnapshot !== snapshot || Object.keys(activeDirections).length === 0;
+
+      if (needsAnalysis) {
+        setVoiceStatusLabel('গল্প বুঝে চরিত্র ও আবেগ নির্ধারণ হচ্ছে...');
+        try {
+          const dirs = await analyzeStoryWithAI(splitLines, controller.signal);
+          activeDirections = mapDirectionsByKey(splitLines, dirs);
+          setAiDirections(activeDirections);
+          setAiDirectionsSnapshot(snapshot);
+        } catch (analyzeErr) {
+          if (controller.signal.aborted) {
+            throw new Error('ভয়েস তৈরি বাতিল করা হয়েছে।');
+          }
+          // Non-fatal fallback: continue with local Bengali emotion detection
+          console.warn('Story analysis fallback to local emotion detector:', analyzeErr);
+        }
+      }
+
+      const lineKeys = computeLineKeys(splitLines);
+      const lineMeta = splitLines.map((lineText, idx) => {
+        const dir = activeDirections[lineKeys[idx]];
+        const local = detectEmotionLocal(lineText);
+        return {
+          speaker: dir?.speaker ?? ('narrator' as SpeakerId),
+          emotion: dir?.emotion ?? local.emotion,
+          style: dir?.style || local.style,
+        };
+      });
+
+      setVoiceStatusLabel('');
+      const { blob, voiceLabel, chunkAnchors } = await generateStoryAiVoice({
+        lines: splitLines,
+        lineMeta,
+        voiceId: aiVoiceId,
+        signal: controller.signal,
+        onProgress: (done, total) => setVoiceProgress({ done, total }),
+      });
+      await loadAudioBlob(blob, voiceLabel, chunkAnchors, snapshot);
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'বাংলা AI ভয়েস তৈরি করা যায়নি। অনুগ্রহ করে আবার চেষ্টা করুন।';
+      if (msg !== 'ভয়েস তৈরি বাতিল করা হয়েছে।') {
+        setErrorMsg(msg);
+      }
+    } finally {
+      setIsGeneratingVoice(false);
+      setVoiceStatusLabel('');
+      voiceAbortRef.current = null;
+    }
+  };
+
+  const handleCancelAiVoice = () => {
+    voiceAbortRef.current?.abort();
+  };
+
+  const handleSceneOverride = (overrideKey: string, lineId: number, sceneId: SceneId) => {
+    setSceneOverrides((prev) => ({ ...prev, [overrideKey]: sceneId }));
+    invalidateExport();
+    setActiveLineJump({ lineIndex: lineId, nonce: Date.now() });
+  };
+
+  const handleLineCharacterOverride = (
+    overrideKey: string,
+    lineId: number,
+    nextCharId: CharacterId
+  ) => {
+    setCharacterOverrides((prev) => ({ ...prev, [overrideKey]: nextCharId }));
+    invalidateExport();
+    setActiveLineJump({ lineIndex: lineId, nonce: Date.now() });
+  };
+
+  const handleAspectRatioChange = (next: AspectRatio) => {
+    if (next !== aspectRatio) {
+      setAspectRatio(next);
+      invalidateExport();
+    }
+  };
+
+  const handleCharacterChange = (next: CharacterId) => {
+    if (next !== characterId) {
+      setCharacterId(next);
+      invalidateExport();
+    }
+  };
+
+  const handleThemeChange = (next: ThemeId) => {
+    if (next !== themeId) {
+      setThemeId(next);
+      invalidateExport();
+    }
+  };
+
+  const handlePreviewClick = useCallback(() => {
+    if (timelineLines.length === 0) {
+      setErrorMsg('প্রিভিউ দেখার আগে অনুগ্রহ করে একটি বাংলা গল্প লিখুন।');
+      return;
+    }
+    setErrorMsg(null);
+    setPlayTrigger((n) => n + 1);
+    previewSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }, [timelineLines.length]);
+
+  const handleExportClick = async () => {
+    if (timelineLines.length === 0) {
+      setErrorMsg('ভিডিও তৈরি করার আগে অনুগ্রহ করে একটি বাংলা গল্প লিখুন।');
+      return;
+    }
+    if (isOverMaxDuration && activeSegment.id === 'full') {
+      setErrorMsg(
+        `মোট ভিডিওর দৈর্ঘ্য ${formatBnTime(totalDuration)} — সর্বোচ্চ ২০ মিনিট পর্যন্ত বানানো যায়। গল্পটি ছোট করুন অথবা নিচ থেকে পর্ব আকারে তৈরি করুন।`
+      );
+      return;
+    }
+
+    setErrorMsg(null);
+    invalidateExport();
+
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+    const segDur = Math.max(0.5, activeSegment.end - activeSegment.start);
+    setIsExporting(true);
+    setExportProgress(0);
+    setExportElapsed(0);
+    setExportTargetDuration(segDur);
+
+    try {
+      const result = await exportStoryVideo({
+        aspectRatio,
+        lines: timelineLines,
+        storyDuration,
+        theme: activeTheme,
+        defaultCharacter: activeCharacter,
+        postSettings,
+        audioBuffer,
+        speechEnvelope: audioAnalysis?.envelope,
+        segmentStart: activeSegment.start,
+        segmentEnd: activeSegment.end,
+        segmentLabel: activeSegment.id === 'full' ? undefined : activeSegment.label,
+        onProgress: (p, currentTime) => {
+          setExportProgress(p);
+          setExportElapsed(currentTime);
+        },
+        signal: controller.signal,
+      });
+      setExportResult(result);
+      setTimeout(() => {
+        exportResultRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }, 150);
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'ভিডিও তৈরি করতে সমস্যা হয়েছে। অনুগ্রহ করে আবার চেষ্টা করুন।';
+      if (msg !== 'ভিডিও তৈরি বাতিল করা হয়েছে।') {
+        setErrorMsg(msg);
+      }
+    } finally {
+      setIsExporting(false);
+      abortControllerRef.current = null;
+    }
+  };
+
+  const handleCancelExport = () => {
+    abortControllerRef.current?.abort();
+  };
+
+  const handleThumbnailDownload = async () => {
+    if (timelineLines.length === 0) {
+      setErrorMsg('থাম্বনেইল বানানোর আগে একটি বাংলা গল্প লিখুন।');
+      return;
+    }
+    setErrorMsg(null);
+    await downloadThumbnailPng({
+      aspectRatio,
+      title: postSettings.title,
+      lines: timelineLines,
+      theme: activeTheme,
+      character: activeCharacter,
+      channelName: postSettings.channelName,
+    });
+  };
+
+  const handleSrtDownload = () => {
+    if (timelineLines.length === 0) {
+      setErrorMsg('সাবটাইটেল ডাউনলোডের আগে একটি বাংলা গল্প লিখুন।');
+      return;
+    }
+    setErrorMsg(null);
+    downloadSrtFile(timelineLines, storyDuration, postSettings);
+  };
+
+  const downloadFileName = `golpo-video-${
+    aspectRatio === '16:9' ? 'landscape' : 'shorts'
+  }${activeSegment.id !== 'full' ? `-${activeSegment.id}` : ''}.${
+    exportResult?.extension ?? 'mp4'
+  }`;
+
+  const canShareVideo = useMemo(() => {
+    if (!exportResult || typeof navigator === 'undefined' || !navigator.share) return false;
+    try {
+      const testFile = new File([exportResult.blob], downloadFileName, {
+        type: exportResult.mimeType || 'video/mp4',
+      });
+      return !navigator.canShare || navigator.canShare({ files: [testFile] });
+    } catch {
+      return false;
+    }
+  }, [exportResult, downloadFileName]);
+
+  const handleShareVideo = async () => {
+    if (!exportResult || !navigator.share) return;
+    try {
+      const file = new File([exportResult.blob], downloadFileName, {
+        type: exportResult.mimeType || 'video/mp4',
+      });
+      await navigator.share({
+        title: postSettings.title || 'গল্প থেকে ভিডিও',
+        files: [file],
+      });
+    } catch {
+      // Cancelled by user
+    }
+  };
+
+  return (
+    <div
+      className="min-h-screen text-slate-900 transition-colors duration-300"
+      style={{ backgroundColor: activeTheme.uiBg }}
+    >
+      {/* Compact Sticky Top Bar */}
+      <header className="sticky top-0 z-30 border-b border-slate-200/80 bg-white/90 backdrop-blur-md">
+        <div className="mx-auto flex h-14 max-w-6xl items-center justify-between gap-4 px-4 sm:px-6">
+          <a
+            href="#top"
+            className="text-lg font-extrabold tracking-tight whitespace-nowrap shrink-0 sm:text-xl"
+            style={{ color: activeTheme.uiPrimary }}
+          >
+            গল্প থেকে ভিডিও
+          </a>
+
+          <nav className="hidden items-center gap-6 text-sm font-medium text-slate-600 md:flex">
+            <a href="#story-editor" className="transition-colors hover:text-slate-900 whitespace-nowrap shrink-0">
+              গল্প লিখুন
+            </a>
+            <a href="#post-studio" className="transition-colors hover:text-slate-900 whitespace-nowrap shrink-0">
+              মিউজিক ও পোস্ট
+            </a>
+            <a href="#scene-list" className="transition-colors hover:text-slate-900 whitespace-nowrap shrink-0">
+              দৃশ্য ও চরিত্র
+            </a>
+          </nav>
+
+          <button
+            type="button"
+            onClick={handlePreviewClick}
+            disabled={isExporting}
+            className="flex min-h-[40px] items-center gap-1.5 rounded-xl px-4 text-sm font-semibold text-white shadow-sm transition-transform active:scale-95 disabled:opacity-50 whitespace-nowrap shrink-0"
+            style={{ backgroundColor: activeTheme.uiPrimary }}
+          >
+            <Play className="h-4 w-4 fill-current" />
+            <span>প্রিভিউ</span>
+          </button>
+        </div>
+      </header>
+
+      <main id="top" className="mx-auto max-w-6xl px-4 pb-16 pt-5 sm:px-6 sm:pt-7">
+        <section className="mb-6 flex flex-col gap-1.5">
+          <h1
+            className="text-2xl font-extrabold leading-tight text-slate-900 sm:text-3xl"
+            style={{ textWrap: 'balance' }}
+          >
+            বাংলা গল্প পেস্ট করলেই পোস্ট-রেডি কার্টুন ভিডিও
+          </h1>
+          <p className="text-sm text-slate-600 sm:text-base">
+            সর্বোচ্চ ২০ মিনিট · অটো বাংলা ভয়েস, লাইন অনুযায়ী দৃশ্য ও আবহসংগীত · ভয়েসসহ ভিডিও ডাউনলোড
+          </p>
+        </section>
+
+        {errorMsg && (
+          <div
+            role="alert"
+            className="mb-5 flex items-start justify-between gap-3 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm font-medium text-rose-800"
+          >
+            <div className="flex items-start gap-2.5">
+              <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-rose-600" />
+              <span>{errorMsg}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setErrorMsg(null)}
+              aria-label="বার্তা বন্ধ করুন"
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-rose-700 hover:bg-rose-100"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        )}
+
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 lg:items-start">
+          {/* LEFT COLUMN */}
+          <div className="flex flex-col gap-5 lg:col-span-6">
+            {/* Step 1: Story Textarea */}
+            <section
+              id="story-editor"
+              className="rounded-2xl border border-slate-200/90 bg-white p-4 shadow-sm sm:p-5"
+            >
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-base font-bold text-slate-900 sm:text-lg">
+                  ১. আপনার গল্প লিখুন বা পেস্ট করুন
+                </h2>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleLoadSample}
+                    className="min-h-[36px] rounded-lg px-2.5 text-xs font-semibold transition-colors hover:bg-slate-100 whitespace-nowrap"
+                    style={{ color: activeTheme.uiPrimary }}
+                  >
+                    নমুনা গল্প
+                  </button>
+                  {storyText && (
+                    <button
+                      type="button"
+                      onClick={handleClearStory}
+                      className="flex min-h-[36px] items-center gap-1 rounded-lg px-2.5 text-xs font-medium text-slate-500 transition-colors hover:bg-slate-100 hover:text-rose-600 whitespace-nowrap"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      <span>মুছুন</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <textarea
+                value={storyText}
+                onChange={(e) => handleStoryChange(e.target.value)}
+                rows={7}
+                placeholder="এখানে আপনার বাংলা গল্প লিখুন বা পেস্ট করুন। উদ্ধৃতি চিহ্ন (“...”) দিলে কার্টুন স্পিচ বাবল দেখাবে..."
+                className="w-full resize-y rounded-xl border border-slate-300 bg-slate-50/70 p-3.5 text-base leading-relaxed text-slate-900 placeholder:text-slate-400 focus:border-amber-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-amber-200"
+              />
+
+              <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 tabular-nums">
+                <span className={isOverMaxDuration ? 'font-bold text-rose-600' : ''}>
+                  {toBnDigits(timelineLines.length)}টি দৃশ্য · মোট সময়{' '}
+                  {formatBnTime(totalDuration)} / ২০:০০
+                </span>
+                <span>{toBnDigits(storyText.length)} অক্ষর</span>
+              </div>
+
+              <button
+                type="button"
+                onClick={handleAnalyzeStory}
+                disabled={splitLines.length === 0 || isAnalyzingStory || isGeneratingVoice || isExporting}
+                className="mt-3 flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border-2 px-3 text-xs font-bold transition-all hover:bg-slate-50 active:scale-[0.98] disabled:opacity-50 sm:text-sm"
+                style={{
+                  borderColor: `${activeTheme.uiPrimary}66`,
+                  color: activeTheme.uiPrimary,
+                  backgroundColor: `${activeTheme.uiAccentSoft}`,
+                }}
+              >
+                {isAnalyzingStory ? (
+                  <>
+                    <RefreshCw className="h-4 w-4 animate-spin" />
+                    <span>গল্প বুঝে দৃশ্য, চরিত্র ও আবেগ সাজানো হচ্ছে...</span>
+                  </>
+                ) : (
+                  <>
+                    <Sparkles className="h-4 w-4 shrink-0" />
+                    <span>গল্প বুঝে অটো দৃশ্য, চরিত্র ও আবেগ সাজাও</span>
+                  </>
+                )}
+              </button>
+              {aiDirectionsSnapshot === storyText.trim() && Object.keys(aiDirections).length > 0 && (
+                <p className="mt-1.5 flex items-center justify-center gap-1 text-[11px] font-semibold text-emerald-700">
+                  <CheckCircle2 className="h-3.5 w-3.5" />
+                  <span>প্রতিটি লাইনের দৃশ্য, চরিত্র ও আবেগ সাজানো সম্পন্ন</span>
+                </p>
+              )}
+            </section>
+
+            {/* Step 2: Auto Bengali AI Voice, MP3 Upload OR In-App Mic Recorder */}
+            <section className="rounded-2xl border border-slate-200/90 bg-white p-4 shadow-sm sm:p-5">
+              <div className="mb-3 flex items-center justify-between gap-2">
+                <h2 className="text-base font-bold text-slate-900 sm:text-lg">
+                  ২. কণ্ঠস্বর (অটো বাংলা AI ভয়েস / MP3 / রেকর্ড)
+                </h2>
+              </div>
+
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="audio/*,.mp3,.wav,.m4a,.ogg"
+                onChange={handleAudioUpload}
+                className="hidden"
+                id="audio-upload-input"
+              />
+
+              {!audioFileName ? (
+                <div className="flex flex-col gap-3">
+                  {/* 1-click AI Bengali Voice Generator (baked into downloaded MP4/WebM!) */}
+                  <div
+                    className="flex flex-col gap-3 rounded-xl border-2 p-3.5"
+                    style={{
+                      borderColor: `${activeTheme.uiPrimary}55`,
+                      backgroundColor: activeTheme.uiAccentSoft,
+                    }}
+                  >
+                    <div className="flex items-start gap-2.5">
+                      <Sparkles
+                        className="mt-0.5 h-5 w-5 shrink-0"
+                        style={{ color: activeTheme.uiPrimary }}
+                      />
+                      <div>
+                        <p className="text-sm font-bold text-slate-900">
+                          গল্প থেকে অটো বাংলা ভয়েস (ডাউনলোড ভিডিওতে থাকবে)
+                        </p>
+                        <p className="text-xs text-slate-600">
+                          এক ক্লিকে পুরো গল্পের স্বাভাবিক বাংলা কণ্ঠ তৈরি হয়ে দৃশ্য, ঠোঁট নড়াচড়া ও ভিডিওর সাথে নিজেই মিলে যাবে
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2">
+                      {AI_VOICE_PRESETS.map((preset) => {
+                        const selected = preset.id === aiVoiceId;
+                        const spanFull = Boolean(preset.isAutoCast);
+                        return (
+                          <button
+                            key={preset.id}
+                            type="button"
+                            disabled={isGeneratingVoice || isAnalyzingStory || isExporting}
+                            onClick={() => setAiVoiceId(preset.id)}
+                            className={`flex min-h-[48px] flex-col items-start justify-center rounded-xl border px-3 py-1.5 text-left transition-all active:scale-[0.98] disabled:opacity-55 ${
+                              spanFull ? 'col-span-2 border-2' : ''
+                            } ${
+                              selected
+                                ? 'bg-white shadow-sm'
+                                : 'border-slate-200/90 bg-white/65 hover:bg-white'
+                            }`}
+                            style={
+                              selected ? { borderColor: activeTheme.uiPrimary } : undefined
+                            }
+                          >
+                            <span className="flex items-center gap-1.5 text-xs font-bold text-slate-900">
+                              {spanFull && (
+                                <Sparkles
+                                  className="h-3.5 w-3.5 shrink-0"
+                                  style={{ color: activeTheme.uiPrimary }}
+                                />
+                              )}
+                              <span>{preset.label}</span>
+                            </span>
+                            <span className="text-[11px] text-slate-600">{preset.desc}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {!isGeneratingVoice ? (
+                      <button
+                        type="button"
+                        onClick={handleGenerateAiVoice}
+                        disabled={
+                          splitLines.length === 0 ||
+                          isAnalyzingAudio ||
+                          isAnalyzingStory ||
+                          isExporting
+                        }
+                        className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl px-4 text-sm font-bold text-white shadow-sm transition-transform active:scale-[0.98] disabled:opacity-50"
+                        style={{ backgroundColor: activeTheme.uiPrimary }}
+                      >
+                        <Sparkles className="h-4.5 w-4.5" />
+                        <span>
+                          {aiVoiceId === 'auto'
+                            ? 'অটো চরিত্র ও আবেগসহ ভয়েস তৈরি করুন'
+                            : 'আবেগসহ বাংলা ভয়েস তৈরি করুন'}
+                        </span>
+                      </button>
+                    ) : (
+                      <div className="flex flex-col gap-2 rounded-xl bg-white/90 p-3">
+                        <div className="flex items-center justify-between text-xs font-bold text-slate-800">
+                          <span className="flex items-center gap-1.5">
+                            <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                            <span>
+                              {voiceStatusLabel ||
+                                `ভয়েস তৈরি হচ্ছে (${toBnDigits(voiceProgress.done)}/${toBnDigits(
+                                  Math.max(1, voiceProgress.total)
+                                )} অংশ)...`}
+                            </span>
+                          </span>
+                          <button
+                            type="button"
+                            onClick={handleCancelAiVoice}
+                            className="font-semibold text-rose-600 hover:underline"
+                          >
+                            বাতিল
+                          </button>
+                        </div>
+                        <div className="h-2 w-full overflow-hidden rounded-full bg-slate-200">
+                          <div
+                            className="h-full rounded-full transition-all duration-300"
+                            style={{
+                              width: `${Math.max(
+                                8,
+                                Math.round(
+                                  (voiceProgress.done / Math.max(1, voiceProgress.total)) * 100
+                                )
+                              )}%`,
+                              backgroundColor: activeTheme.uiPrimary,
+                            }}
+                          />
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-2 text-[11px] font-medium text-slate-400">
+                    <span className="h-px flex-1 bg-slate-200" />
+                    <span>অথবা নিজের অডিও ব্যবহার করুন</span>
+                    <span className="h-px flex-1 bg-slate-200" />
+                  </div>
+
+                  <label
+                    htmlFor="audio-upload-input"
+                    className="flex min-h-[84px] cursor-pointer flex-col items-center justify-center gap-1 rounded-xl border-2 border-dashed border-slate-300 bg-slate-50/80 px-4 py-3.5 text-center transition-colors hover:border-slate-400 hover:bg-slate-50"
+                  >
+                    {isAnalyzingAudio ? (
+                      <>
+                        <RefreshCw className="h-5 w-5 animate-spin text-slate-600" />
+                        <span className="text-sm font-semibold text-slate-700">
+                          অডিও বিশ্লেষণ করা হচ্ছে...
+                        </span>
+                      </>
+                    ) : (
+                      <>
+                        <Upload className="h-5 w-5" style={{ color: activeTheme.uiPrimary }} />
+                        <span className="text-sm font-semibold text-slate-800">
+                          MP3 বা অডিও ফাইল আপলোড করুন (সর্বোচ্চ ২০ মিনিট)
+                        </span>
+                      </>
+                    )}
+                  </label>
+
+                  <MicRecorder
+                    accentColor={activeTheme.uiPrimary}
+                    scriptLines={splitLines}
+                    disabled={isAnalyzingAudio || isGeneratingVoice || isExporting}
+                    onRecorded={(blob, name) => loadAudioBlob(blob, name)}
+                    onError={(msg) => setErrorMsg(msg)}
+                  />
+                </div>
+              ) : (
+                <div className="flex flex-col gap-3 rounded-xl border border-emerald-200 bg-emerald-50/60 p-3.5">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex min-w-0 items-start gap-2.5">
+                      <Volume2 className="mt-0.5 h-5 w-5 shrink-0 text-emerald-700" />
+                      <div className="min-w-0">
+                        <p className="truncate text-sm font-semibold text-slate-900">
+                          {audioFileName}
+                        </p>
+                        <p className="text-xs text-emerald-800 tabular-nums">
+                          দৈর্ঘ্য: {formatBnTime(audioAnalysis?.duration ?? 0)} ·{' '}
+                          {toBnDigits(audioAnalysis?.pauses.length ?? 0)}টি বিরতি শনাক্ত
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleRemoveAudio}
+                      className="flex min-h-[40px] shrink-0 items-center gap-1 rounded-lg border border-emerald-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-rose-50 hover:text-rose-700"
+                    >
+                      <X className="h-4 w-4" />
+                      <span>সরান</span>
+                    </button>
+                  </div>
+
+                  {audioAnalysis && audioAnalysis.waveform.length > 0 && (
+                    <div
+                      className="flex h-10 items-center gap-[2px] overflow-hidden rounded-lg bg-white/80 px-2"
+                      aria-hidden="true"
+                    >
+                      {audioAnalysis.waveform.map((peak, i) => (
+                        <div
+                          key={i}
+                          className="flex-1 rounded-full"
+                          style={{
+                            height: `${Math.max(12, Math.round(peak * 100))}%`,
+                            backgroundColor: activeTheme.uiPrimary,
+                            opacity: 0.72,
+                          }}
+                        />
+                      ))}
+                    </div>
+                  )}
+
+                  {audioStorySnapshot !== null && audioStorySnapshot !== storyText.trim() && (
+                    <div className="flex items-start gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-900">
+                      <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+                      <span>
+                        গল্পের লেখা পরিবর্তন করেছেন — সঠিক লাইন ও দৃশ্য সিঙ্ক পেতে অডিওটি সরিয়ে নতুন করে ভয়েস তৈরি করুন বা আপলোড করুন।
+                      </span>
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap items-center gap-4">
+                    <label
+                      htmlFor="audio-upload-input"
+                      className="cursor-pointer text-xs font-semibold underline decoration-emerald-500/60 underline-offset-4 text-emerald-800"
+                    >
+                      অন্য অডিও ফাইল দিন
+                    </label>
+                    {audioUrl && (
+                      <a
+                        href={audioUrl}
+                        download={audioFileName || 'golpo-voice.wav'}
+                        className="flex items-center gap-1 text-xs font-semibold underline decoration-emerald-500/60 underline-offset-4 text-emerald-800"
+                      >
+                        <Download className="h-3.5 w-3.5" />
+                        <span>শুধু ভয়েস ডাউনলোড</span>
+                      </a>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {!audioFileName && (
+                <p className="mt-2.5 flex items-start gap-1.5 text-xs leading-relaxed text-slate-600">
+                  <VolumeX className="mt-0.5 h-3.5 w-3.5 shrink-0 text-slate-400" />
+                  <span>
+                    ভয়েসসহ ভিডিও ডাউনলোড করতে উপরের <strong>অটো বাংলা ভয়েস</strong> বাটনে চাপুন (অথবা MP3/রেকর্ড দিন)।
+                  </span>
+                </p>
+              )}
+            </section>
+
+            {/* Step 3: Auto Background Music & Post-Ready Settings */}
+            <section
+              id="post-studio"
+              className="rounded-2xl border border-slate-200/90 bg-white p-4 shadow-sm sm:p-5"
+            >
+              <div className="mb-4 flex items-center justify-between gap-2">
+                <h2 className="flex items-center gap-2 text-base font-bold text-slate-900 sm:text-lg">
+                  <Music className="h-5 w-5" style={{ color: activeTheme.uiPrimary }} />
+                  <span>৩. অটো আবহসংগীত ও পোস্ট সেটিংস</span>
+                </h2>
+              </div>
+
+              {/* BGM Controls */}
+              <div className="mb-5 flex flex-col gap-3 rounded-xl bg-slate-50/90 p-3.5">
+                <label className="flex cursor-pointer items-center justify-between gap-3">
+                  <div>
+                    <p className="text-sm font-bold text-slate-900">
+                      স্বয়ংক্রিয় আবহসংগীত (BGM)
+                    </p>
+                    <p className="text-xs text-slate-500">
+                      কণ্ঠস্বর এলে মিউজিক নিজেই আস্তে হয়ে যাবে
+                    </p>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={postSettings.bgmEnabled}
+                    onChange={(e) => updatePostSettings({ bgmEnabled: e.target.checked })}
+                    className="h-5 w-5 rounded accent-amber-600"
+                    style={{ accentColor: activeTheme.uiPrimary }}
+                  />
+                </label>
+
+                {postSettings.bgmEnabled && (
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div>
+                      <label className="mb-1 block text-xs font-semibold text-slate-700">
+                        মিউজিকের ধরন
+                      </label>
+                      <select
+                        value={postSettings.bgmMood}
+                        onChange={(e) =>
+                          updatePostSettings({ bgmMood: e.target.value as BgmMood })
+                        }
+                        className="min-h-[42px] w-full rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-800 focus:border-amber-500 focus:outline-none"
+                      >
+                        {BGM_MOOD_OPTIONS.map((opt) => (
+                          <option key={opt.id} value={opt.id}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="mb-1 flex items-center justify-between text-xs font-semibold text-slate-700">
+                        <span>ভলিউম</span>
+                        <span className="tabular-nums">
+                          {toBnDigits(Math.round(postSettings.bgmVolume * 100))}%
+                        </span>
+                      </label>
+                      <input
+                        type="range"
+                        min={0.05}
+                        max={1}
+                        step={0.05}
+                        value={postSettings.bgmVolume}
+                        onChange={(e) =>
+                          updatePostSettings({ bgmVolume: Number(e.target.value) })
+                        }
+                        className="mt-2 h-2 w-full cursor-pointer appearance-none rounded-lg bg-slate-200"
+                        style={{ accentColor: activeTheme.uiPrimary }}
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Intro / Outro / Channel Watermark */}
+              <div className="flex flex-col gap-3.5">
+                <div>
+                  <div className="mb-1.5 flex items-center justify-between gap-2">
+                    <label htmlFor="story-title-input" className="text-xs font-bold text-slate-800">
+                      গল্পের শিরোনাম (ইন্ট্রো কার্ড ও থাম্বনেইল)
+                    </label>
+                    <label className="flex cursor-pointer items-center gap-1.5 text-xs font-medium text-slate-600">
+                      <input
+                        type="checkbox"
+                        checked={postSettings.showIntro}
+                        onChange={(e) => updatePostSettings({ showIntro: e.target.checked })}
+                        style={{ accentColor: activeTheme.uiPrimary }}
+                      />
+                      <span>ইন্ট্রো দেখাও</span>
+                    </label>
+                  </div>
+                  <input
+                    id="story-title-input"
+                    type="text"
+                    value={postSettings.title}
+                    onChange={(e) => updatePostSettings({ title: e.target.value })}
+                    placeholder="যেমন: গ্রামের ছোট্ট স্বপ্ন"
+                    className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-slate-50/60 px-3 text-sm text-slate-900 focus:border-amber-500 focus:bg-white focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <div className="mb-1.5 flex items-center justify-between gap-2">
+                    <label htmlFor="outro-text-input" className="text-xs font-bold text-slate-800">
+                      সমাপ্তি বার্তা (আউটরো কার্ড)
+                    </label>
+                    <label className="flex cursor-pointer items-center gap-1.5 text-xs font-medium text-slate-600">
+                      <input
+                        type="checkbox"
+                        checked={postSettings.showOutro}
+                        onChange={(e) => updatePostSettings({ showOutro: e.target.checked })}
+                        style={{ accentColor: activeTheme.uiPrimary }}
+                      />
+                      <span>আউটরো দেখাও</span>
+                    </label>
+                  </div>
+                  <input
+                    id="outro-text-input"
+                    type="text"
+                    value={postSettings.outroText}
+                    onChange={(e) => updatePostSettings({ outroText: e.target.value })}
+                    placeholder="ভালো লাগলে লাইক, শেয়ার ও ফলো করুন!"
+                    className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-slate-50/60 px-3 text-sm text-slate-900 focus:border-amber-500 focus:bg-white focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label htmlFor="channel-input" className="mb-1.5 block text-xs font-bold text-slate-800">
+                    চ্যানেল বা পেজের নাম (ওয়াটারমার্ক — ঐচ্ছিক)
+                  </label>
+                  <input
+                    id="channel-input"
+                    type="text"
+                    value={postSettings.channelName}
+                    onChange={(e) => updatePostSettings({ channelName: e.target.value })}
+                    placeholder="যেমন: বাংলা গল্পঘর"
+                    className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-slate-50/60 px-3 text-sm text-slate-900 focus:border-amber-500 focus:bg-white focus:outline-none"
+                  />
+                </div>
+              </div>
+            </section>
+
+            {/* Step 4: Size, Default Character & Color Theme */}
+            <section
+              id="style-picker"
+              className="rounded-2xl border border-slate-200/90 bg-white p-4 shadow-sm sm:p-5"
+            >
+              <div className="mb-5">
+                <h2 className="mb-2.5 text-base font-bold text-slate-900 sm:text-lg">
+                  ৪. ভিডিওর মাপ, চরিত্র ও থিম
+                </h2>
+                <div className="grid grid-cols-2 gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => handleAspectRatioChange('16:9')}
+                    className={`flex min-h-[56px] items-center justify-center gap-2.5 rounded-xl border-2 px-3 py-2.5 text-sm font-bold transition-all active:scale-[0.98] ${
+                      aspectRatio === '16:9'
+                        ? 'text-slate-900 shadow-sm'
+                        : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300'
+                    }`}
+                    style={
+                      aspectRatio === '16:9'
+                        ? {
+                            borderColor: activeTheme.uiPrimary,
+                            backgroundColor: activeTheme.uiAccentSoft,
+                          }
+                        : undefined
+                    }
+                  >
+                    <MonitorPlay className="h-5 w-5 shrink-0" />
+                    <div className="text-left leading-tight">
+                      <div className="whitespace-nowrap">১৬:৯</div>
+                      <div className="text-[11px] font-medium opacity-75 tabular-nums">
+                        ১২৮০×৭২০
+                      </div>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => handleAspectRatioChange('9:16')}
+                    className={`flex min-h-[56px] items-center justify-center gap-2.5 rounded-xl border-2 px-3 py-2.5 text-sm font-bold transition-all active:scale-[0.98] ${
+                      aspectRatio === '9:16'
+                        ? 'text-slate-900 shadow-sm'
+                        : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300'
+                    }`}
+                    style={
+                      aspectRatio === '9:16'
+                        ? {
+                            borderColor: activeTheme.uiPrimary,
+                            backgroundColor: activeTheme.uiAccentSoft,
+                          }
+                        : undefined
+                    }
+                  >
+                    <Smartphone className="h-5 w-5 shrink-0" />
+                    <div className="text-left leading-tight">
+                      <div className="whitespace-nowrap">৯:১৬</div>
+                      <div className="text-[11px] font-medium opacity-75 tabular-nums">
+                        ৭২০×১২৮০
+                      </div>
+                    </div>
+                  </button>
+                </div>
+              </div>
+
+              <div className="mb-5">
+                <h3 className="mb-1 text-sm font-bold text-slate-800">
+                  মূল চরিত্র বাছাই করুন
+                </h3>
+                <p className="mb-2.5 text-xs text-slate-500">
+                  নাম উল্লেখ থাকলে (মিনা/দাদু/রাফি) প্রতিটি লাইনে চরিত্র নিজেই বদলে যাবে
+                </p>
+                <div className="grid grid-cols-3 gap-2.5">
+                  {CHARACTERS.map((char) => {
+                    const isSelected = char.id === characterId;
+                    return (
+                      <button
+                        key={char.id}
+                        type="button"
+                        onClick={() => handleCharacterChange(char.id)}
+                        className={`flex min-h-[104px] flex-col items-center justify-center gap-1 rounded-xl border-2 p-2 text-center transition-all active:scale-[0.97] ${
+                          isSelected
+                            ? 'shadow-sm'
+                            : 'border-slate-200 bg-white hover:border-slate-300'
+                        }`}
+                        style={
+                          isSelected
+                            ? {
+                                borderColor: activeTheme.uiPrimary,
+                                backgroundColor: activeTheme.uiAccentSoft,
+                              }
+                            : undefined
+                        }
+                      >
+                        <CharacterThumbnail
+                          character={char}
+                          bgColor={isSelected ? '#ffffff' : activeTheme.uiBg}
+                          outlineColor={activeTheme.outline}
+                          selected={isSelected}
+                        />
+                        <span className="text-sm font-bold text-slate-900 whitespace-nowrap">
+                          {char.name}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div>
+                <h3 className="mb-2.5 text-sm font-bold text-slate-800">
+                  রঙের থিম বেছে নিন
+                </h3>
+                <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+                  {THEMES.map((th) => {
+                    const isSelected = th.id === themeId;
+                    return (
+                      <button
+                        key={th.id}
+                        type="button"
+                        onClick={() => handleThemeChange(th.id)}
+                        className={`flex min-h-[64px] flex-col items-start justify-between rounded-xl border-2 p-2.5 text-left transition-all active:scale-[0.97] ${
+                          isSelected
+                            ? 'shadow-sm'
+                            : 'border-slate-200 bg-white hover:border-slate-300'
+                        }`}
+                        style={
+                          isSelected
+                            ? { borderColor: th.uiPrimary, backgroundColor: th.uiAccentSoft }
+                            : undefined
+                        }
+                      >
+                        <div className="flex w-full gap-1 overflow-hidden rounded-md">
+                          <span className="h-3.5 flex-1" style={{ backgroundColor: th.skyTop }} />
+                          <span className="h-3.5 flex-1" style={{ backgroundColor: th.sun }} />
+                          <span className="h-3.5 flex-1" style={{ backgroundColor: th.grass }} />
+                          <span className="h-3.5 flex-1" style={{ backgroundColor: th.uiPrimary }} />
+                        </div>
+                        <span className="mt-1.5 text-xs font-bold text-slate-900 whitespace-nowrap">
+                          {th.name}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </section>
+          </div>
+
+          {/* RIGHT COLUMN: Sticky Preview, Export & Extras */}
+          <div className="flex flex-col gap-5 lg:sticky lg:top-20 lg:col-span-6">
+            <section
+              ref={previewSectionRef}
+              className="scroll-mt-20 rounded-2xl border border-slate-200/90 bg-white p-4 shadow-sm sm:p-5"
+            >
+              <div className="mb-3 flex items-center justify-between gap-2">
+                <h2 className="text-base font-bold text-slate-900 sm:text-lg">
+                  লাইভ প্রিভিউ
+                </h2>
+                <span className="text-xs font-medium text-slate-500 tabular-nums">
+                  {aspectRatio === '16:9' ? '১২৮০×৭২০' : '৭২০×১২৮০'} · {toBnDigits(30)} এফপিএস
+                </span>
+              </div>
+
+              <StudioPreview
+                aspectRatio={aspectRatio}
+                lines={timelineLines}
+                storyDuration={storyDuration}
+                theme={activeTheme}
+                defaultCharacter={activeCharacter}
+                postSettings={postSettings}
+                audioUrl={audioUrl}
+                speechEnvelope={audioAnalysis?.envelope}
+                playTrigger={playTrigger}
+                activeLineJump={activeLineJump}
+                isExporting={isExporting}
+              />
+
+              {/* Smart Episode Picker for long videos (> 4 min) */}
+              {exportSegments.length > 1 && (
+                <div className="mt-3 rounded-xl border border-slate-200 bg-slate-50 p-3">
+                  <label
+                    htmlFor="segment-select"
+                    className="mb-1.5 block text-xs font-bold text-slate-800"
+                  >
+                    বড় ভিডিওর জন্য পর্ব বেছে নিন (ফোনে নিরাপদ এক্সপোর্ট)
+                  </label>
+                  <select
+                    id="segment-select"
+                    value={selectedSegmentId}
+                    onChange={(e) => {
+                      setSelectedSegmentId(e.target.value);
+                      invalidateExport();
+                    }}
+                    disabled={isExporting}
+                    className="min-h-[42px] w-full rounded-xl border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-800 focus:outline-none"
+                  >
+                    {exportSegments.map((seg) => (
+                      <option key={seg.id} value={seg.id}>
+                        {seg.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              {/* Primary Actions */}
+              <div className="mt-4 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                <button
+                  type="button"
+                  onClick={handlePreviewClick}
+                  disabled={timelineLines.length === 0 || isExporting}
+                  className="flex min-h-[48px] items-center justify-center gap-2 rounded-xl border-2 border-slate-300 bg-white px-4 text-sm font-bold text-slate-800 transition-all hover:bg-slate-50 active:scale-[0.98] disabled:opacity-45 whitespace-nowrap"
+                >
+                  <Play className="h-4.5 w-4.5 fill-current" />
+                  <span>প্রিভিউ</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleExportClick}
+                  disabled={timelineLines.length === 0 || isExporting}
+                  className="flex min-h-[48px] items-center justify-center gap-2 rounded-xl px-4 text-sm font-bold text-white shadow-md transition-all active:scale-[0.98] disabled:opacity-55 whitespace-nowrap"
+                  style={{
+                    background: `linear-gradient(135deg, ${activeTheme.uiGradientFrom}, ${activeTheme.uiGradientTo})`,
+                  }}
+                >
+                  <Film className="h-4.5 w-4.5 shrink-0" />
+                  <span>ভিডিও তৈরি ও ডাউনলোড</span>
+                </button>
+              </div>
+
+              {/* 1-Click Post Extras: Thumbnail PNG & SRT Subtitle */}
+              <div className="mt-2.5 grid grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  onClick={handleThumbnailDownload}
+                  disabled={timelineLines.length === 0 || isExporting}
+                  className="flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs font-bold text-slate-700 transition-colors hover:bg-slate-100 disabled:opacity-45"
+                >
+                  <ImageIcon className="h-4 w-4 shrink-0" />
+                  <span className="truncate">থাম্বনেইল (PNG)</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleSrtDownload}
+                  disabled={timelineLines.length === 0 || isExporting}
+                  className="flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs font-bold text-slate-700 transition-colors hover:bg-slate-100 disabled:opacity-45"
+                >
+                  <FileText className="h-4 w-4 shrink-0" />
+                  <span className="truncate">সাবটাইটেল (SRT)</span>
+                </button>
+              </div>
+
+              {/* Background-Resilient Export Notice */}
+              <div
+                className={`mt-3 flex items-start gap-2 rounded-xl px-3.5 py-2.5 text-xs font-semibold leading-relaxed sm:text-[13px] ${
+                  isExporting
+                    ? 'border border-amber-300 bg-amber-100 text-amber-950'
+                    : 'bg-sky-50 text-sky-900'
+                }`}
+              >
+                <AlertTriangle
+                  className={`mt-0.5 h-4 w-4 shrink-0 ${
+                    isExporting ? 'text-amber-600' : 'text-sky-600'
+                  }`}
+                />
+                <span>
+                  ব্যাকগ্রাউন্ড সুরক্ষা চালু আছে — অন্য ট্যাবে গেলেও বা স্ক্রিন লক হলে বেশিরভাগ ফোনে কাজ চলবে (তবে দীর্ঘ ভিডিওতে iOS Safari স্ক্রিন বন্ধ করলে থেমে যেতে পারে)।
+                </span>
+              </div>
+
+              {/* Real-time Export Progress Bar */}
+              {isExporting && (
+                <div className="mt-4 flex flex-col gap-2.5 rounded-xl border border-slate-200 bg-slate-50 p-4">
+                  <div className="flex items-center justify-between gap-2 text-sm font-bold text-slate-900">
+                    <span>ভিডিও তৈরি হচ্ছে...</span>
+                    <span className="tabular-nums">
+                      {toBnDigits(Math.round(exportProgress))}%
+                    </span>
+                  </div>
+
+                  <div className="h-3 w-full overflow-hidden rounded-full bg-slate-200">
+                    <div
+                      className="h-full rounded-full transition-all duration-150"
+                      style={{
+                        width: `${Math.min(100, Math.max(2, exportProgress))}%`,
+                        backgroundColor: activeTheme.uiPrimary,
+                      }}
+                    />
+                  </div>
+
+                  <div className="flex items-center justify-between text-xs text-slate-600 tabular-nums">
+                    <span>
+                      {formatBnTime(exportElapsed)} / {formatBnTime(exportTargetDuration)}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleCancelExport}
+                      className="min-h-[36px] rounded-lg px-2.5 font-semibold text-rose-600 hover:bg-rose-50"
+                    >
+                      বাতিল করুন
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Finished Export Preview & Download */}
+              {exportResult && !isExporting && (
+                <div
+                  ref={exportResultRef}
+                  className="mt-5 flex flex-col gap-3 rounded-2xl border border-emerald-200 bg-emerald-50/70 p-4"
+                >
+                  <div className="flex items-center gap-2 text-sm font-bold text-emerald-900">
+                    <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-600" />
+                    <span>
+                      {exportResult.hasVoice
+                        ? 'কণ্ঠস্বরসহ ভিডিও তৈরি সম্পন্ন হয়েছে!'
+                        : exportResult.hasBgm
+                        ? 'আবহসংগীতসহ ভিডিও তৈরি সম্পন্ন হয়েছে!'
+                        : 'আপনার ভিডিও তৈরি সম্পন্ন হয়েছে!'}
+                    </span>
+                  </div>
+
+                  {!exportResult.hasAudio && (
+                    <p className="text-xs font-medium text-amber-800">
+                      {audioBuffer
+                        ? 'সতর্কতা: আপনার ব্রাউজার অডিও ট্র্যাক রেকর্ড করতে পারেনি। অনুগ্রহ করে Google Chrome ব্যবহার করে আবার চেষ্টা করুন।'
+                        : 'দ্রষ্টব্য: কোনো কণ্ঠস্বর বা আবহসংগীত চালু ছিল না, তাই এটি নীরব ভিডিও হিসেবে তৈরি হয়েছে।'}
+                    </p>
+                  )}
+
+                  <div
+                    className={`mx-auto w-full overflow-hidden rounded-xl bg-black ${
+                      aspectRatio === '9:16' ? 'max-w-[260px]' : ''
+                    }`}
+                  >
+                    <video
+                      src={exportResult.url}
+                      controls
+                      playsInline
+                      className="h-auto w-full"
+                    />
+                  </div>
+
+                  <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                    <a
+                      href={exportResult.url}
+                      download={downloadFileName}
+                      className="flex min-h-[48px] flex-1 items-center justify-center gap-2 rounded-xl bg-emerald-600 px-5 text-sm font-bold text-white shadow-sm transition-transform hover:bg-emerald-700 active:scale-[0.98]"
+                    >
+                      <Download className="h-5 w-5" />
+                      <span>
+                        ডাউনলোড ({exportResult.extension === 'mp4' ? 'এমপি৪' : 'ওয়েবএম'})
+                      </span>
+                    </a>
+                    {canShareVideo && (
+                      <button
+                        type="button"
+                        onClick={handleShareVideo}
+                        className="flex min-h-[48px] items-center justify-center gap-2 rounded-xl border border-emerald-300 bg-white px-4 text-sm font-bold text-emerald-800 shadow-sm transition-colors hover:bg-emerald-50 active:scale-[0.98]"
+                      >
+                        <Share2 className="h-4.5 w-4.5" />
+                        <span>শেয়ার</span>
+                      </button>
+                    )}
+                  </div>
+                  <span className="text-center text-xs text-slate-600 tabular-nums sm:text-left">
+                    আকার: {toBnDigits((exportResult.blob.size / (1024 * 1024)).toFixed(1))} মেগাবাইট
+                    {exportResult.hasVoice ? ' · কণ্ঠস্বর' : ''}
+                    {exportResult.hasBgm ? ' · আবহসংগীত' : ''}
+                    {!exportResult.hasAudio ? ' · নীরব ভিডিও' : ''}
+                    {exportResult.segmentLabel ? ` · ${exportResult.segmentLabel}` : ''}
+                  </span>
+                </div>
+              )}
+            </section>
+          </div>
+        </div>
+
+        {/* Scene-by-Scene Timeline with Per-Line Scene AND Character Selectors */}
+        {timelineLines.length > 0 && (
+          <section
+            id="scene-list"
+            className="mt-8 scroll-mt-20 rounded-2xl border border-slate-200/90 bg-white p-4 shadow-sm sm:p-6"
+          >
+            <div className="mb-4 flex flex-wrap items-baseline justify-between gap-2">
+              <h2 className="text-base font-bold text-slate-900 sm:text-lg">
+                দৃশ্য ও চরিত্র তালিকা ({toBnDigits(timelineLines.length)}টি লাইন)
+              </h2>
+              <p className="text-xs text-slate-500">
+                প্রতিটি লাইনে আলাদা দৃশ্য ও আলাদা চরিত্র নিজেই বসে গেছে · চাইলে যেকোনোটি বদলান
+              </p>
+            </div>
+
+            <div className="divide-y divide-slate-100">
+              {timelineLines.map((line, idx) => (
+                <div
+                  key={`${line.overrideKey}-${idx}`}
+                  className="flex flex-col gap-3 py-3.5 md:flex-row md:items-center md:justify-between"
+                >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveLineJump({ lineIndex: idx, nonce: Date.now() });
+                      previewSectionRef.current?.scrollIntoView({
+                        behavior: 'smooth',
+                        block: 'center',
+                      });
+                    }}
+                    className="flex flex-1 items-start gap-3 text-left transition-opacity hover:opacity-80"
+                  >
+                    <span
+                      className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-xs font-bold text-white tabular-nums"
+                      style={{ backgroundColor: activeTheme.uiPrimary }}
+                    >
+                      {toBnDigits(idx + 1)}
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <p className="text-sm font-medium leading-relaxed text-slate-900">
+                        {line.text}
+                      </p>
+                      <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-slate-500 tabular-nums">
+                        <span>
+                          {formatBnTime(line.start)} – {formatBnTime(line.end)} ·{' '}
+                          {SCENE_META_MAP[line.sceneId]?.name} ·{' '}
+                          {CHARACTER_MAP[line.characterId]?.name}
+                        </span>
+                        {line.emotion && (
+                          <span
+                            className={`rounded-md px-1.5 py-0.5 text-[11px] font-bold ${
+                              EMOTION_BADGE_CLASS[line.emotion]
+                            }`}
+                          >
+                            {EMOTION_LABELS_BN[line.emotion]}
+                          </span>
+                        )}
+                        {line.speaker && line.speaker !== 'narrator' && (
+                          <span className="rounded-md bg-indigo-50 px-1.5 py-0.5 text-[11px] font-semibold text-indigo-700">
+                            কণ্ঠ: {SPEAKER_LABELS_BN[line.speaker]}
+                          </span>
+                        )}
+                        {line.matchedKeyword ? <span>· শব্দ: “{line.matchedKeyword}”</span> : null}
+                        {line.hasDialogue ? <span>· সংলাপ বাবল</span> : null}
+                      </div>
+                    </div>
+                  </button>
+
+                  <div className="grid grid-cols-2 gap-2 md:flex md:shrink-0">
+                    <select
+                      aria-label={`দৃশ্য ${toBnDigits(idx + 1)} পরিবর্তন করুন`}
+                      value={line.sceneId}
+                      onChange={(e) =>
+                        handleSceneOverride(line.overrideKey, idx, e.target.value as SceneId)
+                      }
+                      className="min-h-[40px] w-full rounded-xl border border-slate-200 bg-slate-50 px-2.5 text-xs font-semibold text-slate-800 focus:border-amber-500 focus:bg-white focus:outline-none md:w-44"
+                    >
+                      {SCENE_CATALOG.map((scene) => (
+                        <option key={scene.id} value={scene.id}>
+                          {scene.name}
+                        </option>
+                      ))}
+                    </select>
+
+                    <select
+                      aria-label={`চরিত্র ${toBnDigits(idx + 1)} পরিবর্তন করুন`}
+                      value={line.characterId}
+                      onChange={(e) =>
+                        handleLineCharacterOverride(
+                          line.overrideKey,
+                          idx,
+                          e.target.value as CharacterId
+                        )
+                      }
+                      className="min-h-[40px] w-full rounded-xl border border-slate-200 bg-slate-50 px-2.5 text-xs font-semibold text-slate-800 focus:border-amber-500 focus:bg-white focus:outline-none md:w-28"
+                    >
+                      {CHARACTERS.map((char) => (
+                        <option key={char.id} value={char.id}>
+                          {char.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
+      </main>
+
+      <footer className="border-t border-slate-200/80 bg-white/70 py-6 text-center text-xs text-slate-500">
+        <p>গল্প থেকে ভিডিও · সম্পূর্ণ ব্রাউজার-ভিত্তিক বাংলা কার্টুন স্টুডিও</p>
+      </footer>
+    </div>
+  );
+}

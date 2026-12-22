@@ -1,0 +1,796 @@
+import { CharacterConfig, PostSettings, StoryLine, ThemeConfig } from '../types';
+import { CHARACTER_MAP } from '../data/themes';
+import { drawScene } from './scenes';
+import {
+  drawCharacter,
+  drawCloud,
+  drawHeart,
+  drawSpeechBubble,
+  drawStar,
+  drawSunWithRays,
+  fillSky,
+  getOutlineWidth,
+  getScale,
+} from './drawHelpers';
+import { sampleSpeechLevel } from '../utils/storyParser';
+
+export const INTRO_DURATION = 3.0;
+export const OUTRO_DURATION = 3.5;
+
+export interface RenderFrameOptions {
+  ctx: CanvasRenderingContext2D;
+  w: number;
+  h: number;
+  currentTime: number; // Position in FULL video timeline (including intro/outro)
+  storyDuration: number;
+  lines: StoryLine[];
+  theme: ThemeConfig;
+  defaultCharacter: CharacterConfig;
+  postSettings: PostSettings;
+  speechEnvelope?: number[];
+}
+
+export function getTimelineOffsets(
+  postSettings: PostSettings,
+  storyDuration: number
+): { introDur: number; outroDur: number; totalDuration: number } {
+  const introDur = postSettings.showIntro && postSettings.title.trim() ? INTRO_DURATION : 0;
+  const outroDur = postSettings.showOutro && storyDuration > 0 ? OUTRO_DURATION : 0;
+  return {
+    introDur,
+    outroDur,
+    totalDuration: introDur + Math.max(0, storyDuration) + outroDur,
+  };
+}
+
+let offscreenCanvas: HTMLCanvasElement | null = null;
+let offscreenCtx: CanvasRenderingContext2D | null = null;
+
+function getOffscreen(w: number, h: number): {
+  canvas: HTMLCanvasElement;
+  ctx: CanvasRenderingContext2D;
+} | null {
+  if (typeof document === 'undefined') return null;
+  if (!offscreenCanvas) {
+    offscreenCanvas = document.createElement('canvas');
+    offscreenCtx = offscreenCanvas.getContext('2d');
+  }
+  if (!offscreenCtx) return null;
+  if (offscreenCanvas.width !== w || offscreenCanvas.height !== h) {
+    offscreenCanvas.width = w;
+    offscreenCanvas.height = h;
+  }
+  return { canvas: offscreenCanvas, ctx: offscreenCtx };
+}
+
+function breakLongToken(
+  ctx: CanvasRenderingContext2D,
+  token: string,
+  maxWidth: number
+): string[] {
+  if (ctx.measureText(token).width <= maxWidth) return [token];
+  const chars = Array.from(token);
+  const parts: string[] = [];
+  let buf = '';
+  for (const ch of chars) {
+    const next = buf + ch;
+    if (buf && ctx.measureText(next).width > maxWidth) {
+      parts.push(buf);
+      buf = ch;
+    } else {
+      buf = next;
+    }
+  }
+  if (buf) parts.push(buf);
+  return parts;
+}
+
+function wrapTextSafely(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  maxWidth: number,
+  maxLines: number
+): string[] {
+  const cleaned = text.trim();
+  if (!cleaned) return [];
+  if (ctx.measureText(cleaned).width <= maxWidth) return [cleaned];
+
+  const rawWords = cleaned.split(/\s+/).filter(Boolean);
+  const words = rawWords.flatMap((w) => breakLongToken(ctx, w, maxWidth));
+
+  if (maxLines >= 2 && words.length >= 2) {
+    let bestIdx = -1;
+    let bestDiff = Infinity;
+    for (let i = 1; i < words.length; i++) {
+      const l1 = words.slice(0, i).join(' ');
+      const l2 = words.slice(i).join(' ');
+      const w1 = ctx.measureText(l1).width;
+      const w2 = ctx.measureText(l2).width;
+      if (w1 <= maxWidth && w2 <= maxWidth) {
+        const diff = Math.abs(w1 - w2);
+        if (diff < bestDiff) {
+          bestDiff = diff;
+          bestIdx = i;
+        }
+      }
+    }
+    if (bestIdx !== -1) {
+      return [
+        words.slice(0, bestIdx).join(' '),
+        words.slice(bestIdx).join(' '),
+      ];
+    }
+  }
+
+  const lines: string[] = [];
+  let current = '';
+  for (const word of words) {
+    const candidate = current ? `${current} ${word}` : word;
+    if (current && ctx.measureText(candidate).width > maxWidth) {
+      lines.push(current);
+      current = word;
+    } else {
+      current = candidate;
+    }
+  }
+  if (current) lines.push(current);
+
+  if (lines.length <= maxLines) return lines;
+
+  const kept = lines.slice(0, maxLines);
+  let last = kept[maxLines - 1];
+  while (last.length > 1 && ctx.measureText(`${last}…`).width > maxWidth) {
+    last = last.slice(0, -1).trimEnd();
+  }
+  kept[maxLines - 1] = `${last}…`;
+  return kept;
+}
+
+const EMOTION_ACCENT_COLOR: Record<string, string> = {
+  calm: 'rgba(255, 255, 255, 0.22)',
+  happy: 'rgba(253, 224, 71, 0.72)',
+  sad: 'rgba(125, 211, 252, 0.65)',
+  regret: 'rgba(196, 181, 253, 0.65)',
+  excited: 'rgba(251, 146, 60, 0.85)',
+  love: 'rgba(251, 113, 133, 0.78)',
+  suspense: 'rgba(248, 113, 113, 0.6)',
+  inspire: 'rgba(52, 211, 153, 0.75)',
+};
+
+function drawKaraokeSubtitle(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  progress: number,
+  w: number,
+  h: number,
+  theme: ThemeConfig,
+  lineElapsed = 0.5,
+  emotion?: string
+) {
+  if (!text.trim()) return;
+
+  const isPortrait = h > w;
+  const maxBoxW = isPortrait ? w * 0.88 : w * 0.84;
+  const padX = isPortrait ? 24 : 34;
+  const padY = isPortrait ? 16 : 18;
+  const innerMaxW = maxBoxW - padX * 2;
+  let fontSize = isPortrait ? 34 : 38;
+  const minFontSize = isPortrait ? 21 : 23;
+
+  ctx.save();
+  ctx.textBaseline = 'middle';
+  ctx.textAlign = 'left';
+
+  let wrappedLines: string[] = [];
+
+  while (fontSize >= minFontSize) {
+    ctx.font = `700 ${fontSize}px "Noto Sans Bengali", sans-serif`;
+    const attempt = wrapTextSafely(ctx, text, innerMaxW, 2);
+    const fitsAll =
+      attempt.length <= 2 &&
+      !attempt[attempt.length - 1]?.endsWith('…') &&
+      attempt.every((l) => ctx.measureText(l).width <= innerMaxW);
+    wrappedLines = attempt;
+    if (fitsAll) break;
+    fontSize -= 2;
+  }
+
+  if (wrappedLines.some((l) => l.endsWith('…') || ctx.measureText(l).width > innerMaxW)) {
+    ctx.font = `700 ${minFontSize}px "Noto Sans Bengali", sans-serif`;
+    fontSize = minFontSize;
+    wrappedLines = wrapTextSafely(ctx, text, innerMaxW, 3);
+  }
+
+  const lineHeight = fontSize * 1.44;
+  const lineWidths = wrappedLines.map((l) => ctx.measureText(l).width);
+  const contentW = Math.min(innerMaxW, Math.max(...lineWidths, 80));
+  const boxW = contentW + padX * 2;
+  const boxH = wrappedLines.length * lineHeight + padY * 2;
+  const boxX = (w - boxW) * 0.5;
+
+  const bottomMargin = isPortrait ? h * 0.165 : h * 0.055;
+  const boxY = Math.max(h * 0.08, h - bottomMargin - boxH);
+  const radius = Math.min(24, boxH * 0.3);
+
+  // Subtle dynamic pop-in spring when a new line enters
+  const enterP = Math.max(0, Math.min(1, lineElapsed / 0.24));
+  const easeOut = 1 - Math.pow(1 - enterP, 3);
+  const popScale = 0.94 + 0.06 * easeOut;
+  const slideOffset = (1 - easeOut) * 14;
+
+  ctx.translate(w * 0.5, boxY + boxH * 0.5 + slideOffset);
+  ctx.scale(popScale, popScale);
+  ctx.translate(-w * 0.5, -(boxY + boxH * 0.5));
+  ctx.globalAlpha = Math.max(0.25, easeOut);
+
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.88)';
+  ctx.strokeStyle = EMOTION_ACCENT_COLOR[emotion ?? 'calm'] ?? 'rgba(255, 255, 255, 0.22)';
+  ctx.lineWidth = Math.max(2.2, w * 0.0026);
+  ctx.beginPath();
+  ctx.roundRect(boxX, boxY, boxW, boxH, radius);
+  ctx.fill();
+  ctx.stroke();
+
+  const totalTextWidth = lineWidths.reduce((a, b) => a + b, 0) || 1;
+  const clampedProgress = Math.max(0, Math.min(1, progress));
+  const filledDistance = clampedProgress * totalTextWidth;
+
+  let cumulativeW = 0;
+  wrappedLines.forEach((line, idx) => {
+    const lw = lineWidths[idx];
+    const startX = w * 0.5 - lw * 0.5;
+    const centerY = boxY + padY + lineHeight * (idx + 0.5);
+
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.92)';
+    ctx.fillText(line, startX, centerY);
+
+    const lineFillW = Math.max(0, Math.min(lw, filledDistance - cumulativeW));
+    if (lineFillW > 0) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(
+        startX - 2,
+        centerY - lineHeight * 0.55,
+        lineFillW + 4,
+        lineHeight * 1.1
+      );
+      ctx.clip();
+      ctx.fillStyle = theme.subtitleFill;
+      ctx.fillText(line, startX, centerY);
+      ctx.restore();
+    }
+
+    cumulativeW += lw;
+  });
+
+  ctx.restore();
+}
+
+function drawTopProgressBar(
+  ctx: CanvasRenderingContext2D,
+  progress: number,
+  w: number,
+  h: number,
+  theme: ThemeConfig
+) {
+  const barH = Math.max(6, Math.round(h * 0.011));
+  const p = Math.max(0, Math.min(1, progress));
+
+  ctx.save();
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.45)';
+  ctx.fillRect(0, 0, w, barH);
+
+  ctx.fillStyle = theme.progressBar;
+  ctx.fillRect(0, 0, w * p, barH);
+
+  if (p > 0.005) {
+    ctx.fillStyle = '#ffffff';
+    ctx.globalAlpha = 0.7;
+    ctx.fillRect(Math.max(0, w * p - 6), 0, 6, barH);
+  }
+  ctx.restore();
+}
+
+function drawWatermark(
+  ctx: CanvasRenderingContext2D,
+  channelName: string,
+  w: number,
+  h: number
+) {
+  const cleaned = channelName.trim();
+  if (!cleaned) return;
+  const s = getScale(w, h);
+  const fontSize = Math.max(16, Math.round(22 * s));
+  ctx.save();
+  ctx.font = `700 ${fontSize}px "Noto Sans Bengali", sans-serif`;
+  const tw = ctx.measureText(cleaned).width;
+  const padX = 16 * s;
+  const bh = 38 * s;
+  const bw = tw + padX * 2;
+  const bx = w - bw - 22 * s;
+  const by = 22 * s;
+
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.56)';
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.28)';
+  ctx.lineWidth = Math.max(1.5, 2 * s);
+  ctx.beginPath();
+  ctx.roundRect(bx, by, bw, bh, bh * 0.5);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = '#ffffff';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(cleaned, bx + bw * 0.5, by + bh * 0.52);
+  ctx.restore();
+}
+
+/**
+ * Animated Intro Title Card
+ */
+function drawIntroCard(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  t: number,
+  title: string,
+  channelName: string,
+  theme: ThemeConfig,
+  character: CharacterConfig
+) {
+  const s = getScale(w, h);
+  const lw = getOutlineWidth(w, h);
+  const o = theme.outline;
+  const isPortrait = h > w;
+
+  fillSky(ctx, w, h, theme.skyTop, theme.skyBottom);
+  drawSunWithRays(ctx, w * 0.5, h * 0.34, 92 * s, t, theme.sun, o, lw, 14);
+  drawCloud(ctx, w * 0.16 + Math.sin(t) * 18 * s, h * 0.2, 52 * s, '#fff', o, lw);
+  drawCloud(ctx, w * 0.84 - Math.sin(t * 0.9) * 18 * s, h * 0.22, 48 * s, '#fff', o, lw);
+
+  // Twinkling sparkles
+  for (let i = 0; i < 10; i++) {
+    const ang = (i * Math.PI * 2) / 10 + t * 0.35;
+    drawStar(
+      ctx,
+      w * 0.5 + Math.cos(ang) * (isPortrait ? 240 : 380) * s,
+      h * 0.38 + Math.sin(ang) * (isPortrait ? 190 : 180) * s,
+      (8 + (i % 3) * 5) * s,
+      '#fde047',
+      t
+    );
+  }
+
+  // Smooth zoom-in pop for title box
+  const pop = Math.min(1, t / 0.45);
+  const ease = 1 - Math.pow(1 - pop, 3);
+
+  ctx.save();
+  ctx.translate(w * 0.5, h * (isPortrait ? 0.38 : 0.4));
+  ctx.scale(0.86 + 0.14 * ease, 0.86 + 0.14 * ease);
+  ctx.globalAlpha = ease;
+
+  const fontSize = Math.round((isPortrait ? 56 : 66) * Math.max(0.85, s));
+  ctx.font = `800 ${fontSize}px "Noto Sans Bengali", sans-serif`;
+  const lines = wrapTextSafely(ctx, title.trim(), w * 0.8, 2);
+  const lineH = fontSize * 1.32;
+  const maxW = Math.max(...lines.map((l) => ctx.measureText(l).width), 220 * s);
+  const boxW = Math.min(w * 0.88, maxW + 76 * s);
+  const boxH = lines.length * lineH + 54 * s;
+
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.86)';
+  ctx.strokeStyle = theme.sun;
+  ctx.lineWidth = lw * 1.6;
+  ctx.beginPath();
+  ctx.roundRect(-boxW * 0.5, -boxH * 0.5, boxW, boxH, 32 * s);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = theme.subtitleFill;
+  lines.forEach((line, idx) => {
+    const y = (idx - (lines.length - 1) * 0.5) * lineH;
+    ctx.fillText(line, 0, y);
+  });
+
+  if (channelName.trim()) {
+    ctx.font = `700 ${Math.round(24 * s)}px "Noto Sans Bengali", sans-serif`;
+    ctx.fillStyle = '#e2e8f0';
+    ctx.fillText(`— ${channelName.trim()} —`, 0, boxH * 0.5 + 34 * s);
+  }
+  ctx.restore();
+
+  // Cheerful waving character below title
+  drawCharacter(
+    ctx,
+    w * 0.5,
+    h * (isPortrait ? 0.84 : 0.89),
+    (isPortrait ? 136 : 122) * s,
+    character,
+    'wave',
+    t,
+    o,
+    lw
+  );
+}
+
+/**
+ * Animated Outro CTA Card
+ */
+function drawOutroCard(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  t: number,
+  outroText: string,
+  channelName: string,
+  theme: ThemeConfig
+) {
+  const s = getScale(w, h);
+  const lw = getOutlineWidth(w, h);
+  const o = theme.outline;
+  const isPortrait = h > w;
+
+  fillSky(ctx, w, h, '#1e1b4b', '#831843');
+
+  for (let i = 0; i < 12; i++) {
+    const hx = ((i * 97 * s + w * 0.08) % (w * 0.9)) + w * 0.05;
+    const hy = h - ((t * (45 + (i % 4) * 16) + i * 95) % (h + 60));
+    drawHeart(ctx, hx, hy, (14 + (i % 3) * 6) * s, i % 2 === 0 ? '#fb7185' : '#fde047', o, lw * 0.6);
+  }
+
+  const pop = Math.min(1, t / 0.45);
+  const ease = 1 - Math.pow(1 - pop, 3);
+
+  ctx.save();
+  ctx.translate(w * 0.5, h * (isPortrait ? 0.34 : 0.36));
+  ctx.scale(0.88 + 0.12 * ease, 0.88 + 0.12 * ease);
+
+  const fontSize = Math.round((isPortrait ? 40 : 46) * Math.max(0.85, s));
+  ctx.font = `800 ${fontSize}px "Noto Sans Bengali", sans-serif`;
+  const lines = wrapTextSafely(
+    ctx,
+    outroText.trim() || 'ভালো লাগলে লাইক, শেয়ার ও ফলো করুন!',
+    w * 0.78,
+    2
+  );
+  const lineH = fontSize * 1.38;
+  const maxW = Math.max(...lines.map((l) => ctx.measureText(l).width), 240 * s);
+  const boxW = Math.min(w * 0.88, maxW + 68 * s);
+  const boxH = lines.length * lineH + 64 * s;
+
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.95)';
+  ctx.strokeStyle = o;
+  ctx.lineWidth = lw * 1.4;
+  ctx.beginPath();
+  ctx.roundRect(-boxW * 0.5, -boxH * 0.5, boxW, boxH, 32 * s);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#0f172a';
+  lines.forEach((line, idx) => {
+    const y = (idx - (lines.length - 1) * 0.5) * lineH;
+    ctx.fillText(line, 0, y);
+  });
+
+  if (channelName.trim()) {
+    ctx.font = `700 ${Math.round(24 * s)}px "Noto Sans Bengali", sans-serif`;
+    ctx.fillStyle = '#fde047';
+    ctx.fillText(channelName.trim(), 0, boxH * 0.5 + 36 * s);
+  }
+  ctx.restore();
+
+  // All 3 cartoon friends cheering together!
+  const baseY = h * (isPortrait ? 0.84 : 0.88);
+  const cs = (isPortrait ? 104 : 112) * s;
+  drawCharacter(ctx, w * 0.3, baseY, cs, CHARACTER_MAP.mina, 'cheer', t + 0.3, o, lw);
+  drawCharacter(ctx, w * 0.5, baseY + 6 * s, cs * 1.08, CHARACTER_MAP.rafi, 'cheer', t, o, lw);
+  drawCharacter(ctx, w * 0.7, baseY, cs, CHARACTER_MAP.dadu, 'cheer', t + 0.6, o, lw);
+}
+
+type TransitionStyle = 'crossfade' | 'zoom_through' | 'slide_left' | 'warm_flash';
+const TRANSITIONS: TransitionStyle[] = ['crossfade', 'zoom_through', 'slide_left', 'warm_flash'];
+
+function drawAtmosphereParticles(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  t: number,
+  emotion: string | undefined
+) {
+  const mode = emotion ?? 'calm';
+  const count = mode === 'excited' || mode === 'happy' ? 14 : mode === 'love' ? 10 : 9;
+  ctx.save();
+  for (let i = 0; i < count; i++) {
+    const seed = i * 97.31 + 13.7;
+    const speed = mode === 'excited' ? 0.14 : mode === 'sad' || mode === 'regret' ? 0.05 : 0.08;
+    const px = ((Math.sin(seed * 1.1) * 0.5 + 0.5) * w + Math.sin(t * 0.65 + seed) * 26 + w) % w;
+    const pyRaw = ((Math.cos(seed * 0.8) * 0.5 + 0.5) * h - (t * speed * h * (0.65 + (i % 4) * 0.15))) % h;
+    const py = mode === 'sad' || mode === 'regret' ? (h - ((pyRaw + h) % h)) : (pyRaw + h) % h;
+    const alpha = 0.22 + 0.16 * Math.sin(t * 2.2 + seed);
+
+    if (mode === 'love') {
+      ctx.save();
+      ctx.translate(px, py);
+      ctx.rotate(t * 0.9 + seed);
+      ctx.fillStyle = `rgba(251, 113, 133, ${alpha + 0.14})`;
+      ctx.beginPath();
+      ctx.ellipse(0, 0, 7, 4, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    } else if (mode === 'excited' || mode === 'happy') {
+      ctx.fillStyle =
+        i % 2 === 0
+          ? `rgba(253, 224, 71, ${alpha + 0.2})`
+          : `rgba(251, 146, 60, ${alpha + 0.15})`;
+      const r = 3 + (i % 3) * 1.8;
+      ctx.beginPath();
+      ctx.arc(px, py, r, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (mode === 'sad' || mode === 'regret' || mode === 'suspense') {
+      ctx.fillStyle = `rgba(186, 230, 253, ${alpha * 0.65})`;
+      ctx.beginPath();
+      ctx.ellipse(px, py, 24, 1.8, -0.1, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      ctx.fillStyle = `rgba(254, 243, 199, ${alpha})`;
+      const r = 2.4 + (i % 3) * 1.3;
+      ctx.beginPath();
+      ctx.arc(px, py, r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  ctx.restore();
+}
+
+function getEmotionCamera(
+  emotion: string | undefined,
+  lineIdx: number,
+  lineProgress: number,
+  t: number,
+  w: number,
+  h: number
+): { zoom: number; panX: number; panY: number; rot: number } {
+  const dir = lineIdx % 2 === 0 ? 1 : -1;
+  switch (emotion) {
+    case 'excited':
+    case 'happy':
+      return {
+        zoom: 1.03 + lineProgress * 0.06 + Math.sin(t * 5.2) * 0.008,
+        panX: dir * (lineProgress - 0.5) * w * 0.025,
+        panY: Math.sin(t * 3.8) * h * 0.005,
+        rot: Math.sin(t * 2.1) * 0.006,
+      };
+    case 'sad':
+    case 'regret':
+      return {
+        zoom: 1.085 - lineProgress * 0.055,
+        panX: dir * (lineProgress - 0.5) * w * 0.012,
+        panY: lineProgress * h * 0.012,
+        rot: 0,
+      };
+    case 'suspense':
+      return {
+        zoom: 1.02 + lineProgress * 0.085,
+        panX: Math.sin(t * 11.5) * w * 0.0028,
+        panY: Math.cos(t * 9.2) * h * 0.0022,
+        rot: Math.sin(t * 4.5) * 0.004,
+      };
+    case 'inspire':
+      return {
+        zoom: 1.01 + lineProgress * 0.075,
+        panX: dir * (0.5 - lineProgress) * w * 0.018,
+        panY: (0.5 - lineProgress) * h * 0.014,
+        rot: 0,
+      };
+    case 'love':
+      return {
+        zoom: 1.02 + Math.sin(lineProgress * Math.PI) * 0.045,
+        panX: Math.sin(t * 1.1) * w * 0.012,
+        panY: Math.cos(t * 0.9) * h * 0.008,
+        rot: 0,
+      };
+    default:
+      return {
+        zoom: 1.01 + lineProgress * 0.06,
+        panX: dir * (lineProgress - 0.5) * w * 0.022,
+        panY: (lineIdx % 3 === 0 ? -1 : 1) * (lineProgress - 0.5) * h * 0.01,
+        rot: 0,
+      };
+  }
+}
+
+/**
+ * Renders the complete video frame at timestamp `currentTime` in the full timeline.
+ */
+export function renderVideoFrame(opts: RenderFrameOptions): number {
+  const {
+    ctx,
+    w,
+    h,
+    currentTime,
+    storyDuration,
+    lines,
+    theme,
+    defaultCharacter,
+    postSettings,
+    speechEnvelope,
+  } = opts;
+
+  const { introDur, totalDuration } = getTimelineOffsets(postSettings, storyDuration);
+  const safeTotal = Math.max(0.1, totalDuration);
+  const t = Math.max(0, Math.min(safeTotal, currentTime));
+
+  if (lines.length === 0) {
+    drawScene(ctx, 'sunrise', w, h, t, theme, defaultCharacter, 0);
+    return -1;
+  }
+
+  // 1) INTRO TITLE CARD
+  if (introDur > 0 && t < introDur) {
+    drawIntroCard(
+      ctx,
+      w,
+      h,
+      t,
+      postSettings.title,
+      postSettings.channelName,
+      theme,
+      defaultCharacter
+    );
+    drawTopProgressBar(ctx, t / safeTotal, w, h, theme);
+    return -1;
+  }
+
+  // 2) OUTRO CTA CARD
+  const storyTime = t - introDur;
+  if (storyTime >= storyDuration && postSettings.showOutro) {
+    drawOutroCard(
+      ctx,
+      w,
+      h,
+      storyTime - storyDuration,
+      postSettings.outroText,
+      postSettings.channelName,
+      theme
+    );
+    drawTopProgressBar(ctx, t / safeTotal, w, h, theme);
+    return lines.length - 1;
+  }
+
+  // 3) STORY SCENE
+  const clampedStoryT = Math.max(0, Math.min(storyDuration, storyTime));
+  let activeIdx = lines.findIndex((l) => clampedStoryT >= l.start && clampedStoryT < l.end);
+  if (activeIdx === -1) {
+    activeIdx = clampedStoryT >= lines[lines.length - 1].end ? lines.length - 1 : 0;
+  }
+
+  const activeLine = lines[activeIdx];
+  const activeChar = CHARACTER_MAP[activeLine.characterId] ?? defaultCharacter;
+  const lineElapsed = clampedStoryT - activeLine.start;
+  const lineDur = Math.max(0.1, activeLine.end - activeLine.start);
+  const lineProgress = Math.max(0, Math.min(1, lineElapsed / lineDur));
+
+  // Real voice-reactive lip-sync (or lively cadence when silent/dialogue)
+  const talkAmount =
+    speechEnvelope && speechEnvelope.length > 0
+      ? sampleSpeechLevel(speechEnvelope, clampedStoryT)
+      : activeLine.hasDialogue
+      ? 0.65
+      : 0.35;
+
+  // Emotion-driven cinematic camera choreography
+  const cam = getEmotionCamera(activeLine.emotion, activeIdx, lineProgress, t, w, h);
+  const transDur = 0.55;
+  const isTransitioning = activeIdx > 0 && lineElapsed < transDur;
+  const transP = isTransitioning ? Math.max(0, Math.min(1, lineElapsed / transDur)) : 1;
+  const smoothP = transP * transP * (3 - 2 * transP);
+  const transStyle = TRANSITIONS[activeIdx % TRANSITIONS.length];
+
+  // Incoming scene transform for dynamic zoom/slide transitions
+  const entryZoomBoost =
+    isTransitioning && transStyle === 'zoom_through' ? (1 - smoothP) * 0.1 : 0;
+  const entrySlideX =
+    isTransitioning && transStyle === 'slide_left' ? (1 - smoothP) * w * 0.28 : 0;
+
+  ctx.save();
+  ctx.translate(w * 0.5 + cam.panX + entrySlideX, h * 0.5 + cam.panY);
+  if (cam.rot) ctx.rotate(cam.rot);
+  ctx.scale(cam.zoom + entryZoomBoost, cam.zoom + entryZoomBoost);
+  ctx.translate(-w * 0.5, -h * 0.5);
+  drawScene(ctx, activeLine.sceneId, w, h, t, theme, activeChar, talkAmount);
+  ctx.restore();
+
+  // Dynamic rotating scene transitions (crossfade / zoom_through / slide_left / warm_flash)
+  if (isTransitioning) {
+    const prevLine = lines[activeIdx - 1];
+    const prevChar = CHARACTER_MAP[prevLine.characterId] ?? defaultCharacter;
+    const smoothAlpha = 1 - smoothP;
+    const buffer = getOffscreen(w, h);
+    if (buffer && smoothAlpha > 0.01) {
+      const prevCam = getEmotionCamera(prevLine.emotion, activeIdx - 1, 1, t, w, h);
+      const prevTalk = talkAmount * smoothAlpha * 0.45;
+
+      buffer.ctx.clearRect(0, 0, w, h);
+      buffer.ctx.save();
+      buffer.ctx.translate(w * 0.5 + prevCam.panX, h * 0.5 + prevCam.panY);
+      if (prevCam.rot) buffer.ctx.rotate(prevCam.rot);
+      buffer.ctx.scale(prevCam.zoom, prevCam.zoom);
+      buffer.ctx.translate(-w * 0.5, -h * 0.5);
+      drawScene(buffer.ctx, prevLine.sceneId, w, h, t, theme, prevChar, prevTalk);
+      buffer.ctx.restore();
+
+      ctx.save();
+      if (transStyle === 'slide_left') {
+        ctx.globalAlpha = Math.min(1, smoothAlpha * 1.15);
+        ctx.drawImage(buffer.canvas, -smoothP * w * 0.35, 0, w, h);
+      } else if (transStyle === 'zoom_through') {
+        const outScale = 1 + smoothP * 0.16;
+        ctx.globalAlpha = smoothAlpha;
+        ctx.translate(w * 0.5, h * 0.5);
+        ctx.scale(outScale, outScale);
+        ctx.drawImage(buffer.canvas, -w * 0.5, -h * 0.5, w, h);
+      } else {
+        ctx.globalAlpha = smoothAlpha;
+        ctx.drawImage(buffer.canvas, 0, 0, w, h);
+      }
+      ctx.restore();
+    }
+
+    if (transStyle === 'warm_flash') {
+      const flash = Math.sin(transP * Math.PI) * 0.24;
+      ctx.save();
+      ctx.fillStyle = `rgba(255, 248, 220, ${flash})`;
+      ctx.fillRect(0, 0, w, h);
+      ctx.restore();
+    }
+  }
+
+  // Mood-matched atmospheric particle overlay for lively, dynamic cinema feel
+  drawAtmosphereParticles(ctx, w, h, t, activeLine.emotion);
+
+  // Cute cartoon speech bubble for quoted dialogue!
+  if (activeLine.hasDialogue && activeLine.dialogueText) {
+    drawSpeechBubble(
+      ctx,
+      activeLine.dialogueText,
+      w,
+      h,
+      t,
+      theme.outline,
+      getOutlineWidth(w, h)
+    );
+  }
+
+  // Subtle bottom vignette for subtitle legibility
+  const botGrad = ctx.createLinearGradient(0, h * 0.72, 0, h);
+  botGrad.addColorStop(0, 'rgba(0,0,0,0)');
+  botGrad.addColorStop(1, 'rgba(15,23,42,0.42)');
+  ctx.fillStyle = botGrad;
+  ctx.fillRect(0, h * 0.72, w, h * 0.28);
+
+  // Karaoke subtitle box with dynamic pop-in and emotion-tinted border
+  drawKaraokeSubtitle(
+    ctx,
+    activeLine.text,
+    lineProgress,
+    w,
+    h,
+    theme,
+    lineElapsed,
+    activeLine.emotion
+  );
+
+  // Optional channel/page watermark
+  if (postSettings.channelName.trim()) {
+    drawWatermark(ctx, postSettings.channelName, w, h);
+  }
+
+  // Top progress bar
+  drawTopProgressBar(ctx, t / safeTotal, w, h, theme);
+
+  return activeIdx;
+}

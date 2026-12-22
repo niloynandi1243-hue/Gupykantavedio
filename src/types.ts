@@ -1,0 +1,169 @@
+export type AspectRatio = '16:9' | '9:16';
+
+export type CharacterId = 'rafi' | 'mina' | 'dadu';
+
+export type ThemeId = 'provat' | 'sandhya' | 'bangla' | 'akash';
+
+export type BgmMood = 'auto' | 'peaceful' | 'happy' | 'emotional' | 'dreamy';
+
+export type ResolvedBgmMood = Exclude<BgmMood, 'auto'>;
+
+export type SceneId =
+  | 'river'
+  | 'paddy'
+  | 'sunrise'
+  | 'night_sky'
+  | 'rain_sad'
+  | 'celebration'
+  | 'lanterns'
+  | 'road_walk'
+  | 'study_desk'
+  | 'hearts'
+  | 'flag'
+  | 'village_hut'
+  | 'success_door'
+  | 'friends'
+  | 'monsoon_storm'
+  | 'garden_flowers'
+  | 'mountain_peak'
+  | 'city_street'
+  | 'ocean_beach'
+  | 'forest_birds'
+  | 'classroom'
+  | 'train_journey'
+  | 'tea_stall'
+  | 'village_fair'
+  | 'campfire'
+  | 'clock_time'
+  | 'flying_birds'
+  | 'rainbow_meadow';
+
+export interface ThemeConfig {
+  id: ThemeId;
+  name: string;
+  subtitle: string;
+  uiPrimary: string;
+  uiPrimaryHover: string;
+  uiAccentSoft: string;
+  uiAccentText: string;
+  uiBorder: string;
+  uiBg: string;
+  uiGradientFrom: string;
+  uiGradientTo: string;
+  skyTop: string;
+  skyBottom: string;
+  sun: string;
+  hillFar: string;
+  hillNear: string;
+  grass: string;
+  grassDark: string;
+  water: string;
+  waterLight: string;
+  accent: string;
+  accentAlt: string;
+  subtitleFill: string;
+  progressBar: string;
+  outline: string;
+}
+
+export interface CharacterConfig {
+  id: CharacterId;
+  name: string;
+  role: string;
+  skin: string;
+  hair: string;
+  outfit: string;
+  outfitAlt: string;
+  pants: string;
+  accent: string;
+  hasGlasses?: boolean;
+  hasMustache?: boolean;
+  hasScarf?: boolean;
+  isElder?: boolean;
+}
+
+export interface SceneMeta {
+  id: SceneId;
+  name: string;
+  keywords: string[];
+  hasCharacter: boolean;
+  mood: ResolvedBgmMood;
+}
+
+export type EmotionId =
+  | 'calm'
+  | 'happy'
+  | 'sad'
+  | 'regret'
+  | 'excited'
+  | 'love'
+  | 'suspense'
+  | 'inspire';
+
+export type SpeakerId = 'narrator' | 'rafi' | 'mina' | 'dadu';
+
+export interface LineDirection {
+  index: number;
+  sceneId: SceneId;
+  characterId: CharacterId;
+  speaker: SpeakerId;
+  emotion: EmotionId;
+  style: string;
+}
+
+export interface StoryLine {
+  id: number;
+  overrideKey: string;
+  text: string;
+  start: number;
+  end: number;
+  sceneId: SceneId;
+  characterId: CharacterId;
+  matchedKeyword?: string;
+  hasDialogue?: boolean;
+  dialogueText?: string;
+  emotion?: EmotionId;
+  speaker?: SpeakerId;
+  voiceStyle?: string;
+}
+
+export interface PauseSegment {
+  start: number;
+  end: number;
+  mid: number;
+  duration: number;
+}
+
+export interface ChunkAnchor {
+  lineStart: number; // Inclusive line index
+  lineEnd: number;   // Exclusive line index
+  startSec: number;  // Exact start second in merged audio
+  endSec: number;    // Exact end second in merged audio
+}
+
+export interface AudioAnalysis {
+  duration: number;
+  pauses: PauseSegment[];
+  sampleRate: number;
+  waveform: number[]; // Normalized peaks for compact timeline visual
+  envelope: number[]; // 10Hz normalized speech loudness envelope (0..1) for lip-sync & BGM ducking
+  chunkAnchors?: ChunkAnchor[]; // Exact per-chunk timing anchors from AI voice generation
+}
+
+export interface PostSettings {
+  title: string;
+  showIntro: boolean;
+  showOutro: boolean;
+  outroText: string;
+  channelName: string;
+  bgmEnabled: boolean;
+  bgmMood: BgmMood;
+  bgmVolume: number; // 0..1
+}
+
+export interface ExportSegment {
+  id: string;
+  label: string;
+  start: number; // In final timeline (including intro/outro)
+  end: number;
+}

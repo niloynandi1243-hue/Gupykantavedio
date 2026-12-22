@@ -1,0 +1,6 @@
+{
+  "name": "গল্প থেকে ভিডিও",
+  "description": "বাংলা গল্প ও কণ্ঠস্বর থেকে সম্পূর্ণ ব্রাউজারে কার্টুন অ্যানিমেটেড ভিডিও তৈরি করুন।",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
