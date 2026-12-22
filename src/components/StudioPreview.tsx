@@ -23,6 +23,7 @@ interface StudioPreviewProps {
   postSettings: PostSettings;
   audioUrl: string | null;
   speechEnvelope?: number[];
+  customImages?: Record<string, HTMLImageElement | null>;
   playTrigger: number;
   activeLineJump: { lineIndex: number; nonce: number } | null;
   isExporting: boolean;
@@ -139,6 +140,7 @@ export function StudioPreview({
   postSettings,
   audioUrl,
   speechEnvelope,
+  customImages,
   playTrigger,
   activeLineJump,
   isExporting,
@@ -173,12 +175,14 @@ export function StudioPreview({
   const postSettingsRef = useRef(postSettings);
   const storyDurationRef = useRef(storyDuration);
   const envelopeRef = useRef(speechEnvelope);
+  const customImagesRef = useRef(customImages);
 
   linesRef.current = lines;
   audioUrlRef.current = audioUrl;
   postSettingsRef.current = postSettings;
   storyDurationRef.current = storyDuration;
   envelopeRef.current = speechEnvelope;
+  customImagesRef.current = customImages;
 
   const { introDur, totalDuration } = getTimelineOffsets(postSettings, storyDuration);
 
@@ -408,6 +412,7 @@ export function StudioPreview({
         defaultCharacter,
         postSettings,
         speechEnvelope,
+        customImages,
       });
       setActiveIndex(idx);
     }
@@ -419,6 +424,7 @@ export function StudioPreview({
     defaultCharacter,
     postSettings,
     speechEnvelope,
+    customImages,
     storyDuration,
     isPlaying,
     currentTime,
@@ -593,6 +599,7 @@ export function StudioPreview({
           defaultCharacter,
           postSettings: ps,
           speechEnvelope: envelopeRef.current,
+          customImages: customImagesRef.current,
         });
         stopBgm();
         stopTts();
@@ -630,15 +637,19 @@ export function StudioPreview({
         defaultCharacter,
         postSettings: ps,
         speechEnvelope: envelopeRef.current,
+        customImages: customImagesRef.current,
       });
       setActiveIndex(idx);
 
       // Start speaking the next phase ONLY after the previous phase finishes cleanly
       if (!audioUrlRef.current && ttsEnabledRef.current && ttsSupported && !ttsPhaseRef.current) {
+        const { quizDur: curQuiz } = getTimelineOffsets(ps, sDur);
         if (curIntro > 0 && nextTime < curIntro && ps.title.trim()) {
           startTtsPhase(ps.title, 'intro', 0, curIntro);
-        } else if (ps.showOutro && nextTime >= curIntro + sDur && ps.outroText.trim()) {
-          startTtsPhase(ps.outroText, 'outro', curIntro + sDur, curTotal);
+        } else if (curQuiz > 0 && nextTime >= curIntro + sDur && nextTime < curIntro + sDur + curQuiz && ps.quiz?.question) {
+          startTtsPhase(ps.quiz.question, 'quiz', curIntro + sDur, curIntro + sDur + curQuiz);
+        } else if (ps.showOutro && nextTime >= curIntro + sDur + curQuiz && ps.outroText.trim()) {
+          startTtsPhase(ps.outroText, 'outro', curIntro + sDur + curQuiz, curTotal);
         } else if (idx >= 0 && linesRef.current[idx]) {
           const ln = linesRef.current[idx];
           startTtsPhase(ln.text, `line-${idx}`, curIntro + ln.start, curIntro + ln.end);

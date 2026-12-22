@@ -1,9 +1,14 @@
 import {
+  ActionId,
   AudioAnalysis,
   CharacterId,
   ChunkAnchor,
+  CoCharacterRole,
+  CompareData,
+  EmotionId,
   ExportSegment,
   PauseSegment,
+  SpeakerId,
   StoryLine,
 } from '../types';
 import { assignScenesToLines } from '../canvas/scenes';
@@ -276,6 +281,135 @@ export function extractDialogue(text: string): string | null {
   return `${(lastSpace > 25 ? cut.slice(0, lastSpace) : cut).trim()}…`;
 }
 
+export interface ParsedScriptLine {
+  spokenText: string;
+  speaker?: SpeakerId;
+  characterId?: CharacterId;
+  emotion?: EmotionId;
+  action?: ActionId;
+  styleHint?: string;
+  rawDirections: string[];
+}
+
+const SPEAKER_PREFIX_MAP: Array<{ re: RegExp; speaker: SpeakerId; characterId?: CharacterId }> = [
+  { re: /^(?:ডাঃ\s*কান্ত|ডাক্তার\s*কান্ত|ডাক্তার|ডাঃ|ভেটেরিনারি|চিকিৎসক|dr\.?\s*kanto|doctor|vet)/i, speaker: 'vet', characterId: 'vet' },
+  { re: /^(?:মিনা|মেয়ে|মা|আম্মা|বোন|আপু|দিদি|ছাত্রী|mina)/i, speaker: 'mina', characterId: 'mina' },
+  { re: /^(?:দাদু|নানা|বাবা|আব্বা|বৃদ্ধ|শিক্ষক|স্যার|কৃষক|dadu|teacher)/i, speaker: 'dadu', characterId: 'dadu' },
+  { re: /^(?:রাফি|ছেলে|ভাই|ছাত্র|rafi)/i, speaker: 'rafi', characterId: 'rafi' },
+  { re: /^(?:বর্ণনাকারী|কথক|narrator)/i, speaker: 'narrator' },
+];
+
+const CUE_RULES: Array<{
+  re: RegExp;
+  style: string;
+  emotion?: EmotionId;
+  action?: ActionId;
+}> = [
+  { re: /কান্না|কাঁদ|অশ্রু|ক্রন্দন|ভেজা\s*কণ্ঠ|cry|tear|sob/i, style: 'tearful, trembling, choked-up voice on the verge of crying', emotion: 'sad', action: 'cry' },
+  { re: /ফিসফিস|চুপচাপ|গোপনে|মৃদু\s*স্বর|whisper/i, style: 'hushed, intimate whisper with quiet tension', emotion: 'suspense' },
+  { re: /আক্ষেপ|আফসোস|অনুতাপ|দীর্ঘশ্বাস|হায়|regret|sigh/i, style: 'deeply wistful, sighing, regretful tone with lingering pauses', emotion: 'regret' },
+  { re: /দুঃখ|কষ্ট|বেদনা|হতাশ|মন\s*খারাপ|sad|sorrow/i, style: 'soft, sorrowful, heartbroken tone spoken slowly', emotion: 'sad' },
+  { re: /হাস|হেসে|খুশি|আনন্দ|প্রফুল্ল|smile|laugh|happy|joy/i, style: 'warm smiling voice with genuine cheerful laughter in tone', emotion: 'happy' },
+  { re: /উত্তেজিত|জোর|চিৎকার|উচ্ছ্বসিত|উল্লাস|excited|shout|cheer/i, style: 'energetic, thrilled, punchy high-energy delivery', emotion: 'excited', action: 'celebrate' },
+  { re: /রাগ|ক্রোধ|ঝাঁঝ|ক্ষোভ|গম্ভীর\s*রাগ|angry|furious/i, style: 'firm, sharp, visibly angry and intense delivery', emotion: 'suspense' },
+  { re: /অবাক|বিস্ময়|আশ্চর্য|চমক|surpris|shock|amaze/i, style: 'wide-eyed amazed and astonished tone with raised inflection', emotion: 'excited', action: 'think' },
+  { re: /ভয়|আতঙ্ক|কাঁপ|রহস্য|সতর্ক|fear|scared|tense|suspense/i, style: 'nervous, hushed, suspenseful voice full of caution', emotion: 'suspense' },
+  { re: /ভালোবাস|আদর|স্নেহ|মমতা|কোমল|মায়া|love|tender|gentle/i, style: 'tender, affectionate, deeply caring soft voice', emotion: 'love', action: 'care' },
+  { re: /গর্ব|সাহস|অনুপ্রেরণা|দৃঢ়|আত্মবিশ্বাস|proud|inspir|bold/i, style: 'proud, bold, inspiring and resolute delivery', emotion: 'inspire' },
+  { re: /ব্যাখ্যা|বুঝা|বোঝা|শিক্ষা|স্পষ্ট|শেখা|explain|teach|clear/i, style: 'clear, patient, friendly teacher explaining step by step', action: 'teach' },
+  { re: /প্রশ্ন|কৌতূহল|জিজ্ঞাসা|ভাব|চিন্তা|question|curious|think/i, style: 'curious, thoughtful questioning tone', action: 'think' },
+  { re: /টিকা|ভ্যাকসিন|ইনজেকশন|vaccin/i, style: 'calm, reassuring clinical tone', action: 'vaccinate' },
+  { re: /পরীক্ষা|মাইক্রোস্কোপ|চেকআপ|inspect|checkup/i, style: 'focused, attentive scientist tone', action: 'inspect' },
+  { re: /ফোন|কল|call/i, style: 'natural conversational phone-call voice', action: 'call' },
+  { re: /ধীরে|আস্তে|থাম|বিরতি|গভীর\s*শ্বাস|slow|pause|breath/i, style: 'slow, measured pace with deliberate dramatic pauses' },
+  { re: /দ্রুত|তাড়াতাড়ি|চটজলদি|fast|quick/i, style: 'lively, brisk, energetic speaking pace' },
+  { re: /শান্ত|সাবলীল|স্বাভাবিক|calm|soft/i, style: 'calm, warm, steady conversational tone', emotion: 'calm' },
+];
+
+/**
+ * Parses inline Bengali/English speaker tags & bracketed acting directions from a script line:
+ * Examples:
+ *  - `রাফি (কান্নাভেজা কণ্ঠে): আমি আর পারছি না...`
+ *  - `[ধীরে ও স্পষ্ট] ভ্যাকসিন শরীরে প্রবেশ করে।`
+ *  - `ডাঃ কান্ত [ব্যাখ্যা করে]: প্রথমে নমুনা পরীক্ষা করি।`
+ * Strips directions & speaker prefix from `spokenText` so TTS NEVER reads them aloud
+ * and subtitles stay clean while emotions, actions, and voice style obey the cue!
+ */
+export function parseScriptLine(raw: string): ParsedScriptLine {
+  let working = raw.replace(/\s+/g, ' ').trim();
+  const rawDirections: string[] = [];
+  let speaker: SpeakerId | undefined;
+  let characterId: CharacterId | undefined;
+
+  // 1) Extract optional leading speaker prefix (with optional inline cue before colon)
+  // e.g. "রাফি (কান্নাভেজা কণ্ঠে): ..." or "ডাঃ কান্ত: ..."
+  const prefixMatch = working.match(/^([^:ঃ\[\]()]{1,28}?)\s*(?:[\[(]([^\]()]{1,60})[\])]\s*)?[:ঃ]\s*(.+)$/);
+  if (prefixMatch) {
+    const labelCandidate = prefixMatch[1].trim();
+    const matchedSpeaker = SPEAKER_PREFIX_MAP.find((m) => m.re.test(labelCandidate));
+    if (matchedSpeaker) {
+      speaker = matchedSpeaker.speaker;
+      characterId = matchedSpeaker.characterId;
+      if (prefixMatch[2]?.trim()) {
+        rawDirections.push(prefixMatch[2].trim());
+      }
+      working = prefixMatch[3].trim();
+    }
+  }
+
+  // 2) Extract all inline (...) and [...] stage directions anywhere in the line
+  const cueRegex = /\[([^\]\n]{1,70})\]|\(([^()\n]{1,70})\)/g;
+  const stripped = working
+    .replace(cueRegex, (full, br: string | undefined, par: string | undefined) => {
+      const inside = (br ?? par ?? '').trim();
+      if (!inside) return '';
+      // Keep short numeric/unit parentheticals like "(২৫০ মি.লি.)" or "(GAU)" spoken if clearly not an acting cue
+      const looksNumericUnit = /^[\d০-৯.,\s%°+–-]+(মি\.?লি\.?|কেজি|গ্রাম|°C|C|F|দিন|মাস|বছর|ঘণ্টা|টাকা|%)?$/i.test(inside);
+      const isKnownCue = CUE_RULES.some((r) => r.re.test(inside));
+      if (looksNumericUnit && !isKnownCue) {
+        return full;
+      }
+      // Keep plain acronyms like (DNA) or (GAU) or (FMD) in speech unless it's a direction
+      if (/^[A-Z]{2,6}$/.test(inside) && !isKnownCue) {
+        return full;
+      }
+      rawDirections.push(inside);
+      return ' ';
+    })
+    .replace(/\s+/g, ' ')
+    .replace(/^\s*[,;—–-]+\s*/, '')
+    .trim();
+
+  let emotion: EmotionId | undefined;
+  let action: ActionId | undefined;
+  const styleHints: string[] = [];
+
+  for (const cue of rawDirections) {
+    let matchedAny = false;
+    for (const rule of CUE_RULES) {
+      if (rule.re.test(cue)) {
+        matchedAny = true;
+        if (!styleHints.includes(rule.style)) styleHints.push(rule.style);
+        if (!emotion && rule.emotion) emotion = rule.emotion;
+        if (!action && rule.action) action = rule.action;
+      }
+    }
+    if (!matchedAny && cue.length >= 2) {
+      styleHints.push(`perform with this acting direction: ${cue}`);
+    }
+  }
+
+  return {
+    spokenText: stripped || working,
+    speaker,
+    characterId,
+    emotion,
+    action,
+    styleHint: styleHints.length > 0 ? styleHints.join(', ') : undefined,
+    rawDirections,
+  };
+}
+
 /**
  * Decodes uploaded/recorded audio using Web Audio API, computes RMS every 20ms,
  * uses fast subsampling so even 20-minute MP3s analyze cleanly without freezing phones,
@@ -438,10 +572,11 @@ export async function analyzeAudioFile(
  * and giving natural breath credit to sentence-ending punctuation and commas).
  */
 function charWeight(line: string): number {
-  const spoken = line.replace(/[\s“”"‘’()[\]{}—–-]/g, '');
+  const clean = parseScriptLine(line).spokenText;
+  const spoken = clean.replace(/[\s“”"‘’()[\]{}—–-]/g, '');
   const base = Math.max(4, spoken.length);
-  const commaCount = (line.match(/[,،;]/g) ?? []).length;
-  const endBonus = /[।?!…]$/.test(line.trim()) ? 3.5 : 0;
+  const commaCount = (clean.match(/[,،;]/g) ?? []).length;
+  const endBonus = /[।?!…]$/.test(clean.trim()) ? 3.5 : 0;
   return base + commaCount * 1.4 + endBonus;
 }
 
@@ -598,7 +733,15 @@ export function buildStoryTimeline(
     shot?: StoryLine['shot'];
     sfx?: StoryLine['sfx'];
     keyTerm?: string;
-  }>
+    action?: ActionId;
+    coCharacterId?: CharacterId | 'none';
+    coCharacterRole?: CoCharacterRole;
+    stepLabel?: string;
+    compare?: CompareData;
+    flowSteps?: string[];
+  }>,
+  actionOverrides?: Record<string, ActionId>,
+  coCharOverrides?: Record<string, CharacterId | 'none'>
 ): StoryLine[] {
   if (lines.length === 0) return [];
 
@@ -609,9 +752,10 @@ export function buildStoryTimeline(
     boundaries = [0];
     let cursor = 0;
     for (const line of lines) {
-      const charCount = line.replace(/\s+/g, '').length;
-      const commaPause = (line.match(/[,،;]/g) ?? []).length * 0.18;
-      const endPause = /[।?!…]$/.test(line.trim()) ? 0.35 : 0.12;
+      const clean = parseScriptLine(line).spokenText;
+      const charCount = clean.replace(/\s+/g, '').length;
+      const commaPause = (clean.match(/[,،;]/g) ?? []).length * 0.18;
+      const endPause = /[।?!…]$/.test(clean.trim()) ? 0.35 : 0.12;
       const lineDur = Math.max(1.8, charCount / cps + commaPause + endPause);
       cursor += lineDur;
       boundaries.push(cursor);
@@ -662,7 +806,9 @@ export function buildStoryTimeline(
     }
   }
 
-  const assigned = assignScenesToLines(lines);
+  const parsedLines = lines.map((raw) => parseScriptLine(raw));
+  const cleanedTexts = parsedLines.map((p) => p.spokenText);
+  const assigned = assignScenesToLines(cleanedTexts);
   const keyCounts = new Map<string, number>();
 
   const inferSfx = (sceneId: StoryLine['sceneId']): NonNullable<StoryLine['sfx']> => {
@@ -678,8 +824,125 @@ export function buildStoryTimeline(
     return 'none';
   };
 
-  return lines.map((text, idx) => {
-    const baseKey = makeLineOverrideKey(text);
+  const inferActionLocal = (text: string, sceneId: StoryLine['sceneId']): ActionId => {
+    if (/টিকা|ভ্যাকসিন|ইনজেকশন|সুই|ইমিউন/.test(text)) return 'vaccinate';
+    if (/মাইক্রোস্কোপ|অণুবীক্ষণ|ল্যাব|পরীক্ষা|জীবাণু|ভাইরাস|ব্যাকটেরিয়া|কোষ|ডিএনএ|DNA|নমুনা|খুঁজে|দেখছে|পর্যবেক্ষণ/.test(text)) {
+      return 'inspect';
+    }
+    if (/স্টেথোস্কোপ|চেকআপ|চিকিৎসা|রোগ নির্ণয়|তাপমাত্রা|জ্বর|চিকিৎসক|পশু হাসপাতাল|হৃৎপিণ্ড|ওষুধ|অসুস্থ/.test(text)) {
+      return 'checkup';
+    }
+    if (/বই|পড়া|পড়ছে|লিখছে|নোট|খাতা|পাঠ্য|হিসাব|শিখছে/.test(text)) return 'study';
+    if (/বোর্ড|বুঝা|বোঝা|শেখা|শিক্ষক|পয়েন্ট|ধাপ|ব্যাখ্যা|নিয়ম|জেনে রাখো|উপায়|করণীয়/.test(text)) return 'teach';
+    if (/ফোন|কল|মেসেজ|ভিডিও কল|খবর|ডাক/.test(text)) return 'call';
+    if (/কান্না|কাঁদ|অশ্রু|চোখের জল|দুঃখ|হতাশ|কষ্ট|ভয়|আতঙ্ক/.test(text)) return 'cry';
+    if (/জয়|সফল|উল্লাস|অভিনন্দন|পুরস্কার|উৎসব|খুশি|নাচ|হাস|জিত/.test(text)) return 'celebrate';
+    if (/ভালোবাস|আদর|যত্ন|খাওয়া|দুধ|স্নেহ|মায়া|জড়িয়ে|রান্না|সেবা/.test(text)) return 'care';
+    if (/কেন|কীভাবে|কিভাবে|জানেন কি|\?|ভাবছে|চিন্তা|প্রশ্ন|সমস্যা|অবাক|ঘুম/.test(text)) return 'think';
+    if (/হাঁট|দৌড়|যাচ্ছে|যাত্রা|বেরিয়ে|এগিয়ে|ফিরে|ঘুর|ভ্রমণ/.test(text)) return 'walk';
+    if (sceneId === 'vaccine_immune') return 'vaccinate';
+    if (sceneId === 'microscope_cell' || sceneId === 'bacteria_virus' || sceneId === 'dna_genetics' || sceneId === 'science_lab') {
+      return 'inspect';
+    }
+    if (sceneId === 'vet_clinic' || sceneId === 'animal_anatomy') return 'checkup';
+    if (sceneId === 'diagram_board' || sceneId === 'classroom') return 'teach';
+    if (sceneId === 'study_desk') return 'study';
+    if (sceneId === 'rain_sad') return 'cry';
+    if (sceneId === 'celebration' || sceneId === 'success_door') return 'celebrate';
+    if (sceneId === 'hearts') return 'care';
+    if (sceneId === 'road_walk') return 'walk';
+    return 'none';
+  };
+
+  const inferStepLabelLocal = (text: string): string | undefined => {
+    if (/^(প্রথমে|প্রথমত|ধাপ ১|শুরুতে)/.test(text.trim())) return 'ধাপ ১';
+    if (/^(তারপর|এরপর|দ্বিতীয়ত|ধাপ ২)/.test(text.trim())) return 'ধাপ ২';
+    if (/^(তৃতীয়ত|ধাপ ৩|শেষে|অবশেষে)/.test(text.trim())) return 'ধাপ ৩';
+    if (/কারণ/.test(text)) return 'কারণ';
+    if (/তাই|ফলে|ফলাফল/.test(text)) return 'ফলাফল';
+    if (/সাবধান|সতর্ক|কখনোই/.test(text)) return 'সতর্কতা';
+    if (/সমাধান|উপায়|করণীয়/.test(text)) return 'সমাধান';
+    return undefined;
+  };
+
+  const inferCoCharacterLocal = (
+    text: string,
+    sceneId: StoryLine['sceneId'],
+    primaryChar: CharacterId
+  ): { coCharacterId?: CharacterId; coCharacterRole?: CoCharacterRole } => {
+    const isScienceOrVet =
+      sceneId === 'vet_clinic' ||
+      sceneId === 'microscope_cell' ||
+      sceneId === 'bacteria_virus' ||
+      sceneId === 'vaccine_immune' ||
+      sceneId === 'animal_anatomy' ||
+      sceneId === 'livestock_farm' ||
+      sceneId === 'poultry_farm' ||
+      sceneId === 'dna_genetics' ||
+      sceneId === 'science_lab' ||
+      sceneId === 'diagram_board' ||
+      /টিকা|ভ্যাকসিন|ভাইরাস|ব্যাকটেরিয়া|কোষ|অ্যান্টিবডি|রোগ|চিকিৎসা|DVM|dvm|বিজ্ঞান|পুষ্টি/.test(text);
+
+    // If a science/DVM/health line doesn't feature Dr. Kanto yet, auto-summon Dr. Kanto to explain!
+    if (isScienceOrVet && primaryChar !== 'vet') {
+      return { coCharacterId: 'vet', coCharacterRole: 'explain' };
+    }
+    // If Dr. Kanto is explaining a concept/question, bring in Rafi or Dadu as curious listener/asker
+    if (isScienceOrVet && primaryChar === 'vet' && /\?|কেন|কীভাবে|কিভাবে|বুঝ/.test(text)) {
+      return {
+        coCharacterId: /কৃষক|গরু|খামার|বাছুর|মুরগি/.test(text) ? 'dadu' : 'rafi',
+        coCharacterRole: 'ask',
+      };
+    }
+    // If another named character appears alongside the primary speaker, auto-add them to react!
+    const words = text.split(BN_WORD_SPLIT).filter(Boolean);
+    const mentions: CharacterId[] = [];
+    for (const cid of ['vet', 'mina', 'dadu', 'rafi'] as CharacterId[]) {
+      if (cid === primaryChar) continue;
+      if (CHAR_KEYWORDS[cid].some((kw) => matchesWord(words, kw))) {
+        mentions.push(cid);
+      }
+    }
+    if (mentions.length > 0) {
+      const other = mentions[0];
+      const role: CoCharacterRole =
+        other === 'vet' ? 'explain' : /\?|জিজ্ঞাসা|বলল/.test(text) ? 'ask' : 'listen';
+      return { coCharacterId: other, coCharacterRole: role };
+    }
+    return {};
+  };
+
+  const inferFlowStepsLocal = (text: string): string[] | undefined => {
+    if (text.includes('→') || text.includes('->')) {
+      const parts = text
+        .split(/→|->/)
+        .map((p) => p.trim().slice(0, 24))
+        .filter(Boolean)
+        .slice(0, 4);
+      if (parts.length >= 2) return parts;
+    }
+    return undefined;
+  };
+
+  const inferCompareLocal = (text: string): CompareData | undefined => {
+    if (/বনাম|VS|vs/.test(text)) {
+      const parts = text.split(/বনাম|VS|vs/).map((p) => p.trim()).filter(Boolean);
+      if (parts.length >= 2) {
+        return {
+          leftTitle: 'তুলনা ১',
+          leftText: parts[0].slice(0, 56),
+          rightTitle: 'তুলনা ২',
+          rightText: parts[1].slice(0, 56),
+        };
+      }
+    }
+    return undefined;
+  };
+
+  return lines.map((rawText, idx) => {
+    const parsed = parsedLines[idx];
+    const text = parsed.spokenText;
+    const baseKey = makeLineOverrideKey(rawText);
     const occ = keyCounts.get(baseKey) ?? 0;
     keyCounts.set(baseKey, occ + 1);
     const key = occ === 0 ? baseKey : `${baseKey}_${occ}`;
@@ -687,7 +950,23 @@ export function buildStoryTimeline(
     const aiDir = aiDirections?.[key];
     const overrideScene = sceneOverrides?.[key] ?? sceneOverrides?.[String(idx)];
     const overrideChar = characterOverrides?.[key] ?? characterOverrides?.[String(idx)];
+    const overrideAction = actionOverrides?.[key];
+    const overrideCoChar = coCharOverrides?.[key];
     const resolvedScene = overrideScene ?? aiDir?.sceneId ?? assigned[idx].sceneId;
+
+    // Explicit script speaker > AI speaker > AI char > local keyword detect
+    const aiSpeakerIsChar =
+      aiDir?.speaker && aiDir.speaker !== 'narrator' ? (aiDir.speaker as CharacterId) : undefined;
+    const resolvedChar: CharacterId =
+      overrideChar ??
+      parsed.characterId ??
+      aiSpeakerIsChar ??
+      aiDir?.characterId ??
+      detectCharacterForLine(text, defaultCharacterId);
+
+    const resolvedSpeaker =
+      parsed.speaker ?? aiDir?.speaker;
+
     const inferredShot: StoryLine['shot'] =
       aiDir?.shot ??
       (dialogueText
@@ -697,6 +976,32 @@ export function buildStoryTimeline(
         : idx % 3 === 1
         ? 'medium'
         : 'closeup');
+    const resolvedAction: ActionId =
+      overrideAction !== undefined
+        ? overrideAction
+        : parsed.action
+        ? parsed.action
+        : aiDir?.action && aiDir.action !== 'none'
+        ? aiDir.action
+        : inferActionLocal(text, resolvedScene);
+    const localCo = inferCoCharacterLocal(text, resolvedScene, resolvedChar);
+    const resolvedCoChar: CharacterId | undefined =
+      overrideCoChar !== undefined
+        ? overrideCoChar !== 'none' && overrideCoChar !== resolvedChar
+          ? overrideCoChar
+          : undefined
+        : aiDir?.coCharacterId !== undefined
+        ? aiDir.coCharacterId !== 'none' && aiDir.coCharacterId !== resolvedChar
+          ? aiDir.coCharacterId
+          : undefined
+        : localCo.coCharacterId;
+    const resolvedCoRole: CoCharacterRole | undefined = resolvedCoChar
+      ? aiDir?.coCharacterRole ??
+        localCo.coCharacterRole ??
+        (resolvedCoChar === 'vet' ? 'explain' : 'listen')
+      : undefined;
+
+    const mergedStyle = [parsed.styleHint, aiDir?.style].filter(Boolean).join('. ') || undefined;
 
     return {
       id: idx,
@@ -705,16 +1010,23 @@ export function buildStoryTimeline(
       start: boundaries[idx],
       end: boundaries[idx + 1],
       sceneId: resolvedScene,
-      characterId: overrideChar ?? aiDir?.characterId ?? detectCharacterForLine(text, defaultCharacterId),
+      characterId: resolvedChar,
       matchedKeyword: overrideScene || aiDir ? undefined : assigned[idx].matchedKeyword,
-      hasDialogue: Boolean(dialogueText),
+      hasDialogue: Boolean(dialogueText) || Boolean(parsed.speaker && parsed.speaker !== 'narrator' && text.length <= 82),
       dialogueText: dialogueText ?? undefined,
-      emotion: aiDir?.emotion,
-      speaker: aiDir?.speaker,
-      voiceStyle: aiDir?.style,
+      emotion: parsed.emotion ?? aiDir?.emotion,
+      speaker: resolvedSpeaker,
+      voiceStyle: mergedStyle,
+      scriptCue: parsed.rawDirections.length > 0 ? parsed.rawDirections.join(' · ') : undefined,
       shot: inferredShot,
       sfx: aiDir?.sfx && aiDir.sfx !== 'none' ? aiDir.sfx : inferSfx(resolvedScene),
       keyTerm: aiDir?.keyTerm || undefined,
+      action: resolvedAction,
+      coCharacterId: resolvedCoChar,
+      coCharacterRole: resolvedCoRole,
+      stepLabel: aiDir?.stepLabel || inferStepLabelLocal(text),
+      compare: aiDir?.compare ?? inferCompareLocal(text),
+      flowSteps: aiDir?.flowSteps ?? inferFlowStepsLocal(text),
     };
   });
 }

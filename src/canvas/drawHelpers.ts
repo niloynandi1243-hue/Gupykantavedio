@@ -1,4 +1,4 @@
-import { CharacterConfig, ThemeConfig } from '../types';
+import { ActionId, CharacterConfig, CoCharacterRole, ThemeConfig } from '../types';
 
 export type CharacterPose =
   | 'idle'
@@ -615,14 +615,37 @@ export function drawCharacter(
   flip = false,
   overrideOutfit?: string,
   talkAmount = 0,
-  emotion?: string
+  emotion?: string,
+  action?: ActionId
 ) {
-  const emo = emotion ?? (pose === 'sad' ? 'sad' : pose === 'cheer' ? 'happy' : 'calm');
-  const walkCycle = pose === 'walk' ? Math.sin(t * 7.5) : 0;
-  const isExcited = emo === 'excited' || emo === 'happy' || pose === 'cheer';
-  const isSad = emo === 'sad' || emo === 'regret' || pose === 'sad';
+  const act: ActionId = action && action !== 'none' ? action : 'none';
+  const effectivePose: CharacterPose =
+    act === 'walk'
+      ? 'walk'
+      : act === 'cry'
+      ? 'sad'
+      : act === 'celebrate'
+      ? 'cheer'
+      : act === 'think'
+      ? 'think'
+      : act === 'study'
+      ? 'read'
+      : act === 'care'
+      ? 'heart'
+      : act === 'explain' || act === 'teach'
+      ? 'point'
+      : act === 'vaccinate' || act === 'inspect' || act === 'checkup' || act === 'call'
+      ? 'hold'
+      : pose;
+
+  const emo =
+    emotion ?? (effectivePose === 'sad' ? 'sad' : effectivePose === 'cheer' ? 'happy' : 'calm');
+  const walkCycle = effectivePose === 'walk' ? Math.sin(t * 7.5) : 0;
+  const isExcited = emo === 'excited' || emo === 'happy' || effectivePose === 'cheer';
+  const isSad = emo === 'sad' || emo === 'regret' || effectivePose === 'sad';
   const isTense = emo === 'suspense';
   const isLoving = emo === 'love';
+  pose = effectivePose;
 
   const bob =
     pose === 'walk'
@@ -1167,11 +1190,423 @@ export function drawCharacter(
   }
 
   ctx.restore(); // head
+
+  // Action-matched cartoon hand props & floating clarity cues (makes speech ↔ action match!)
+  if (act !== 'none') {
+    ctx.save();
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
+    const propPulse = Math.sin(t * 4.5);
+
+    if (act === 'vaccinate') {
+      // Cartoon vaccine syringe + glowing serum drop
+      ctx.translate(size * 0.44, torsoTop + size * 0.14 + propPulse * size * 0.025);
+      ctx.rotate(-0.65);
+      ctx.fillStyle = '#e0f2fe';
+      ctx.strokeStyle = outline;
+      ctx.lineWidth = lw * 0.72;
+      ctx.beginPath();
+      ctx.roundRect(-size * 0.055, -size * 0.22, size * 0.11, size * 0.34, size * 0.03);
+      ctx.fill();
+      ctx.stroke();
+      // Teal vaccine fluid inside
+      ctx.fillStyle = '#14b8a6';
+      ctx.fillRect(-size * 0.038, -size * 0.08, size * 0.076, size * 0.18);
+      // Plunger
+      ctx.strokeStyle = outline;
+      ctx.lineWidth = lw * 0.7;
+      ctx.beginPath();
+      ctx.moveTo(0, size * 0.12);
+      ctx.lineTo(0, size * 0.26);
+      ctx.moveTo(-size * 0.07, size * 0.26);
+      ctx.lineTo(size * 0.07, size * 0.26);
+      ctx.stroke();
+      // Needle
+      ctx.strokeStyle = '#334155';
+      ctx.lineWidth = lw * 0.5;
+      ctx.beginPath();
+      ctx.moveTo(0, -size * 0.22);
+      ctx.lineTo(0, -size * 0.38);
+      ctx.stroke();
+      // Tiny sparkle droplet
+      ctx.fillStyle = '#2dd4bf';
+      ctx.beginPath();
+      ctx.arc(0, -size * 0.44 - Math.abs(propPulse) * size * 0.04, size * 0.038, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (act === 'inspect') {
+      // Golden magnifying glass scanning smoothly
+      ctx.translate(size * 0.46 + propPulse * size * 0.04, torsoTop + size * 0.06);
+      ctx.rotate(0.25 + propPulse * 0.08);
+      ctx.strokeStyle = '#92400e';
+      ctx.lineWidth = lw * 1.45;
+      ctx.beginPath();
+      ctx.moveTo(0, size * 0.12);
+      ctx.lineTo(0, size * 0.32);
+      ctx.stroke();
+      ctx.fillStyle = 'rgba(186, 230, 253, 0.75)';
+      ctx.strokeStyle = '#f59e0b';
+      ctx.lineWidth = lw * 0.95;
+      ctx.beginPath();
+      ctx.arc(0, 0, size * 0.145, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = lw * 0.55;
+      ctx.beginPath();
+      ctx.arc(-size * 0.03, -size * 0.03, size * 0.075, Math.PI * 1.05, Math.PI * 1.55);
+      ctx.stroke();
+    } else if (act === 'study') {
+      // Open colorful Bengali book held in front
+      ctx.translate(0, torsoTop + size * 0.34);
+      ctx.strokeStyle = outline;
+      ctx.lineWidth = lw * 0.72;
+      ctx.fillStyle = '#fef9c3';
+      ctx.beginPath();
+      ctx.roundRect(-size * 0.34, -size * 0.14, size * 0.34, size * 0.25, size * 0.03);
+      ctx.roundRect(0, -size * 0.14, size * 0.34, size * 0.25, size * 0.03);
+      ctx.fill();
+      ctx.stroke();
+      // Spine & cute text lines
+      ctx.strokeStyle = '#0284c7';
+      ctx.lineWidth = lw * 0.9;
+      ctx.beginPath();
+      ctx.moveTo(0, -size * 0.14);
+      ctx.lineTo(0, size * 0.11);
+      ctx.stroke();
+      ctx.strokeStyle = '#64748b';
+      ctx.lineWidth = lw * 0.42;
+      for (let i = 0; i < 3; i++) {
+        const ly = -size * 0.07 + i * size * 0.065;
+        ctx.beginPath();
+        ctx.moveTo(-size * 0.26, ly);
+        ctx.lineTo(-size * 0.07, ly);
+        ctx.moveTo(size * 0.07, ly);
+        ctx.lineTo(size * 0.26, ly);
+        ctx.stroke();
+      }
+    } else if (act === 'checkup') {
+      // Medical clipboard with green checkmarks
+      ctx.translate(size * 0.42, torsoTop + size * 0.24 + propPulse * size * 0.02);
+      ctx.rotate(-0.12);
+      ctx.fillStyle = '#78350f';
+      ctx.strokeStyle = outline;
+      ctx.lineWidth = lw * 0.65;
+      ctx.beginPath();
+      ctx.roundRect(-size * 0.14, -size * 0.18, size * 0.28, size * 0.36, size * 0.04);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#f8fafc';
+      ctx.fillRect(-size * 0.11, -size * 0.13, size * 0.22, size * 0.28);
+      ctx.fillStyle = '#16a34a';
+      ctx.beginPath();
+      ctx.arc(-size * 0.06, -size * 0.06, size * 0.022, 0, Math.PI * 2);
+      ctx.arc(-size * 0.06, size * 0.02, size * 0.022, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#94a3b8';
+      ctx.lineWidth = lw * 0.4;
+      ctx.beginPath();
+      ctx.moveTo(-size * 0.01, -size * 0.06);
+      ctx.lineTo(size * 0.08, -size * 0.06);
+      ctx.moveTo(-size * 0.01, size * 0.02);
+      ctx.lineTo(size * 0.08, size * 0.02);
+      ctx.stroke();
+      // Little heartbeat dot
+      ctx.fillStyle = '#e11d48';
+      ctx.beginPath();
+      ctx.arc(0, size * 0.09, size * (0.024 + 0.009 * Math.abs(propPulse)), 0, Math.PI * 2);
+      ctx.fill();
+    } else if (act === 'teach') {
+      // Wooden chalkboard pointer stick angled toward content
+      ctx.translate(size * 0.36, torsoTop + size * 0.02);
+      ctx.rotate(-0.95 + propPulse * 0.09);
+      ctx.strokeStyle = outline;
+      ctx.lineWidth = lw * 1.15;
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.lineTo(size * 0.62, 0);
+      ctx.stroke();
+      ctx.strokeStyle = '#fbbf24';
+      ctx.lineWidth = lw * 0.68;
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.lineTo(size * 0.62, 0);
+      ctx.stroke();
+      // Glowing tip star
+      drawStar(ctx, size * 0.66, 0, size * 0.07, '#fef08a', t * 2);
+    } else if (act === 'call') {
+      // Glowing smartphone with radio signal arcs
+      ctx.translate(size * 0.42, torsoTop + size * 0.14);
+      ctx.rotate(-0.18);
+      ctx.fillStyle = '#0f172a';
+      ctx.strokeStyle = outline;
+      ctx.lineWidth = lw * 0.6;
+      ctx.beginPath();
+      ctx.roundRect(-size * 0.08, -size * 0.15, size * 0.16, size * 0.28, size * 0.03);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#38bdf8';
+      ctx.fillRect(-size * 0.055, -size * 0.11, size * 0.11, size * 0.18);
+      // Animated signal arcs
+      ctx.strokeStyle = '#fde047';
+      ctx.lineWidth = lw * 0.5;
+      const wave = (t * 2) % 1;
+      ctx.beginPath();
+      ctx.arc(size * 0.09, -size * 0.14, size * (0.05 + wave * 0.1), -Math.PI * 0.7, Math.PI * 0.15);
+      ctx.stroke();
+    } else if (act === 'care') {
+      // Floating warm hearts near hands
+      drawHeart(ctx, -size * 0.34, torsoTop + size * 0.08 - Math.abs(propPulse) * size * 0.12, size * 0.09, '#fb7185', outline, lw * 0.35);
+      drawHeart(ctx, size * 0.36, torsoTop + size * 0.02 - Math.abs(Math.cos(t * 3.5)) * size * 0.14, size * 0.075, '#f43f5e', outline, lw * 0.35);
+    } else if (act === 'explain') {
+      // Glowing yellow lightbulb idea pop above head!
+      const ly = headCenterY - size * 0.58 + propPulse * size * 0.035;
+      ctx.fillStyle = 'rgba(253, 224, 71, 0.32)';
+      ctx.beginPath();
+      ctx.arc(size * 0.22, ly, size * 0.19, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#fde047';
+      ctx.strokeStyle = outline;
+      ctx.lineWidth = lw * 0.6;
+      ctx.beginPath();
+      ctx.arc(size * 0.22, ly, size * 0.11, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#64748b';
+      ctx.fillRect(size * 0.175, ly + size * 0.095, size * 0.09, size * 0.05);
+      drawStar(ctx, size * 0.39, ly - size * 0.09, size * 0.05, '#fb923c', t * 2);
+    } else if (act === 'think') {
+      // Animated "?" question bubble above head!
+      const qy = headCenterY - size * 0.56 + propPulse * size * 0.035;
+      ctx.fillStyle = '#ffffff';
+      ctx.strokeStyle = outline;
+      ctx.lineWidth = lw * 0.65;
+      ctx.beginPath();
+      ctx.arc(size * 0.24, qy, size * 0.135, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#7c3aed';
+      ctx.font = `900 ${Math.round(size * 0.2)}px "Noto Sans Bengali", sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('?', size * 0.24, qy + size * 0.01);
+    } else if (act === 'celebrate') {
+      drawStar(ctx, -size * 0.42, headCenterY - size * 0.28, size * 0.08, '#fde047', t * 3);
+      drawStar(ctx, size * 0.44, headCenterY - size * 0.22, size * 0.075, '#4ade80', -t * 3);
+    }
+
+    ctx.restore();
+  }
+
   ctx.restore(); // character
 }
 
+const CO_ROLE_LABEL: Record<CoCharacterRole, string> = {
+  explain: 'বোঝাচ্ছেন',
+  listen: 'শুনছেন',
+  ask: 'প্রশ্ন করছেন',
+};
+
 /**
- * Draws a cute cartoon speech bubble for quoted story dialogues.
+ * Draws an automatically added helper/companion character on the side of the scene
+ * (e.g., Dr. Kanto stepping in to explain a DVM/science topic, or Mina/Dadu reacting to Rafi).
+ */
+export function drawCoCharacterCameo(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  t: number,
+  lineElapsed: number,
+  character: CharacterConfig,
+  role: CoCharacterRole,
+  outline: string,
+  lw: number,
+  talkAmount = 0,
+  emotion?: string,
+  side: 'right' | 'left' = 'right',
+  isSpeaking = false,
+  overrideAction?: ActionId
+) {
+  const s = getScale(w, h);
+  const isPortrait = h > w;
+  const enter = Math.max(0, Math.min(1, lineElapsed / 0.36));
+  const ease = 1 - Math.pow(1 - enter, 3);
+  const slidePx = (1 - ease) * 140 * s;
+
+  const anchorX =
+    side === 'right'
+      ? (isPortrait ? w * 0.8 : w * 0.855) + slidePx
+      : (isPortrait ? w * 0.2 : w * 0.145) - slidePx;
+  const anchorY = isPortrait ? h * 0.67 : h * 0.77;
+  const charSize = (isPortrait ? (isSpeaking ? 98 : 84) : (isSpeaking ? 108 : 92)) * s;
+
+  const pose: CharacterPose =
+    role === 'explain' ? 'point' : role === 'ask' ? 'think' : 'idle';
+  const action: ActionId =
+    overrideAction && overrideAction !== 'none'
+      ? overrideAction
+      : role === 'explain'
+      ? 'explain'
+      : role === 'ask'
+      ? 'think'
+      : 'none';
+  // Only move mouth when it's strictly THIS character's turn to speak!
+  const localTalk = isSpeaking ? Math.max(0.45, talkAmount) : 0;
+
+  ctx.save();
+  ctx.globalAlpha = Math.max(0.15, isSpeaking ? ease : ease * 0.92);
+
+  // Stage spotlight halo behind cameo (pulses golden when actively speaking!)
+  const haloR = charSize * (isSpeaking ? 0.98 + Math.sin(t * 7.5) * 0.06 : 0.82);
+  ctx.fillStyle = isSpeaking
+    ? 'rgba(250, 204, 21, 0.26)'
+    : role === 'explain'
+    ? 'rgba(20, 184, 166, 0.16)'
+    : 'rgba(255, 255, 255, 0.14)';
+  ctx.beginPath();
+  ctx.arc(anchorX, anchorY - charSize * 0.68, haloR, 0, Math.PI * 2);
+  ctx.fill();
+
+  if (isSpeaking) {
+    ctx.strokeStyle = 'rgba(253, 224, 71, 0.88)';
+    ctx.lineWidth = Math.max(2.5, 3.5 * s);
+    ctx.beginPath();
+    ctx.arc(anchorX, anchorY - charSize * 0.68, haloR, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+
+  drawCharacter(
+    ctx,
+    anchorX,
+    anchorY,
+    charSize,
+    character,
+    pose,
+    t + 0.4,
+    outline,
+    lw * 0.9,
+    side === 'right',
+    undefined,
+    localTalk,
+    emotion,
+    action
+  );
+
+  // Animated sound-wave arcs next to speaking head!
+  if (isSpeaking) {
+    const waveX = anchorX + (side === 'right' ? -charSize * 0.56 : charSize * 0.56);
+    const waveY = anchorY - charSize * 1.15;
+    const dir = side === 'right' ? -1 : 1;
+    ctx.strokeStyle = '#fde047';
+    ctx.lineWidth = Math.max(2.2, 3 * s);
+    ctx.lineCap = 'round';
+    for (let i = 0; i < 3; i++) {
+      const pulse = (Math.sin(t * 10 - i * 1.1) + 1) * 0.5;
+      ctx.globalAlpha = 0.35 + pulse * 0.65;
+      ctx.beginPath();
+      const r = (10 + i * 9) * s;
+      if (dir > 0) {
+        ctx.arc(waveX, waveY, r, -0.6, 0.6);
+      } else {
+        ctx.arc(waveX, waveY, r, Math.PI - 0.6, Math.PI + 0.6);
+      }
+      ctx.stroke();
+    }
+    ctx.globalAlpha = Math.max(0.15, ease);
+  }
+
+  // Compact role nameplate badge below helper character
+  const tagText = isSpeaking
+    ? `${character.name} বলছেন`
+    : `${character.name} · ${CO_ROLE_LABEL[role]}`;
+  const fontSize = Math.max(13, Math.round(16 * s));
+  ctx.font = `800 ${fontSize}px "Noto Sans Bengali", sans-serif`;
+  const tw = ctx.measureText(tagText).width;
+  const pw = tw + (isSpeaking ? 36 * s : 24 * s);
+  const ph = 30 * s;
+  const px = Math.max(12 * s, Math.min(w - pw - 12 * s, anchorX - pw * 0.5));
+  const py = anchorY + 8 * s;
+
+  ctx.fillStyle = isSpeaking
+    ? '#b45309'
+    : role === 'explain'
+    ? '#0f766e'
+    : role === 'ask'
+    ? '#6d28d9'
+    : '#1e293b';
+  ctx.strokeStyle = '#fef08a';
+  ctx.lineWidth = Math.max(1.8, (isSpeaking ? 2.8 : 2.2) * s);
+  ctx.beginPath();
+  ctx.roundRect(px, py, pw, ph, ph * 0.5);
+  ctx.fill();
+  ctx.stroke();
+
+  if (isSpeaking) {
+    ctx.fillStyle = '#fde047';
+    ctx.beginPath();
+    ctx.arc(px + 13 * s, py + ph * 0.5, (4.2 + Math.sin(t * 10) * 1.1) * s, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  ctx.fillStyle = '#ffffff';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(tagText, px + pw * 0.5 + (isSpeaking ? 6 * s : 0), py + ph * 0.52);
+
+  ctx.restore();
+}
+
+/**
+ * Displays a crisp live speaker nameplate badge ("ডাঃ কান্ত বলছেন") with animated equalizer bars
+ * when a specific character (not narrator) is actively speaking on screen.
+ */
+export function drawSpeakingIndicatorBadge(
+  ctx: CanvasRenderingContext2D,
+  speakerName: string,
+  w: number,
+  h: number,
+  t: number,
+  hasTopLeftBadge = false
+) {
+  const s = getScale(w, h);
+  const label = `${speakerName} বলছেন`;
+  const fontSize = Math.max(14, Math.round(18 * s));
+
+  ctx.save();
+  ctx.font = `800 ${fontSize}px "Noto Sans Bengali", sans-serif`;
+  const tw = ctx.measureText(label).width;
+  const barSpace = 26 * s;
+  const bw = tw + barSpace + 28 * s;
+  const bh = 38 * s;
+  const bx = 22 * s;
+  const by = hasTopLeftBadge ? 74 * s : 22 * s;
+
+  ctx.fillStyle = 'rgba(180, 83, 9, 0.92)';
+  ctx.strokeStyle = '#fde047';
+  ctx.lineWidth = Math.max(2, 2.4 * s);
+  ctx.beginPath();
+  ctx.roundRect(bx, by, bw, bh, bh * 0.5);
+  ctx.fill();
+  ctx.stroke();
+
+  // Animated 3-bar mini voice equalizer
+  ctx.fillStyle = '#fde047';
+  for (let i = 0; i < 3; i++) {
+    const barH = (7 + Math.abs(Math.sin(t * 11 + i * 1.4)) * 13) * s;
+    const rx = bx + 14 * s + i * 7 * s;
+    ctx.beginPath();
+    ctx.roundRect(rx, by + bh * 0.5 - barH * 0.5, 4.2 * s, barH, 2 * s);
+    ctx.fill();
+  }
+
+  ctx.fillStyle = '#ffffff';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(label, bx + 16 * s + barSpace, by + bh * 0.52);
+  ctx.restore();
+}
+
+/**
+ * Draws a cute cartoon speech bubble for quoted story dialogues with tail aimed at the speaker.
  */
 export function drawSpeechBubble(
   ctx: CanvasRenderingContext2D,
@@ -1180,7 +1615,8 @@ export function drawSpeechBubble(
   h: number,
   t: number,
   outline: string,
-  lw: number
+  lw: number,
+  tailTarget: 'left' | 'center' | 'right' = 'center'
 ) {
   const cleaned = text.trim();
   if (!cleaned) return;
@@ -1203,7 +1639,14 @@ export function drawSpeechBubble(
   const textW = ctx.measureText(display).width;
   const bw = Math.min(w * 0.8, textW + 44 * s);
   const bh = 62 * s;
-  const bx = isPortrait ? (w - bw) * 0.5 : Math.min(w - bw - 36 * s, w * 0.54);
+  const bx =
+    tailTarget === 'right'
+      ? Math.max(24 * s, w - bw - 36 * s)
+      : tailTarget === 'left'
+      ? 36 * s
+      : isPortrait
+      ? (w - bw) * 0.5
+      : Math.min(w - bw - 36 * s, w * 0.54);
   const by = (isPortrait ? h * 0.14 : h * 0.14) + floatY;
 
   ctx.fillStyle = '#ffffff';
@@ -1214,11 +1657,16 @@ export function drawSpeechBubble(
   ctx.fill();
   ctx.stroke();
 
-  // Tail pointing downward toward character
-  const tailX = bx + bw * 0.3;
+  // Tail pointing downward toward whichever character is speaking
+  const tailX =
+    tailTarget === 'right'
+      ? bx + bw * 0.78
+      : tailTarget === 'left'
+      ? bx + bw * 0.22
+      : bx + bw * 0.3;
   ctx.beginPath();
   ctx.moveTo(tailX - 10 * s, by + bh - 2);
-  ctx.lineTo(tailX - 18 * s, by + bh + 22 * s);
+  ctx.lineTo(tailX + (tailTarget === 'right' ? 18 : -18) * s, by + bh + 22 * s);
   ctx.lineTo(tailX + 12 * s, by + bh - 2);
   ctx.closePath();
   ctx.fill();

@@ -1,10 +1,19 @@
-import { CharacterConfig, PostSettings, StoryLine, ThemeConfig } from '../types';
+import {
+  CharacterConfig,
+  CompareData,
+  PostSettings,
+  QuizData,
+  StoryLine,
+  ThemeConfig,
+} from '../types';
 import { CHARACTER_MAP } from '../data/themes';
-import { drawScene } from './scenes';
+import { drawScene, SCENE_META_MAP } from './scenes';
 import {
   drawCharacter,
   drawCloud,
+  drawCoCharacterCameo,
   drawHeart,
+  drawSpeakingIndicatorBadge,
   drawSpeechBubble,
   drawStar,
   drawSunWithRays,
@@ -15,31 +24,42 @@ import {
 import { sampleSpeechLevel } from '../utils/storyParser';
 
 export const INTRO_DURATION = 3.0;
+export const QUIZ_DURATION = 4.2;
 export const OUTRO_DURATION = 3.5;
 
 export interface RenderFrameOptions {
   ctx: CanvasRenderingContext2D;
   w: number;
   h: number;
-  currentTime: number; // Position in FULL video timeline (including intro/outro)
+  currentTime: number; // Position in FULL video timeline (including intro/quiz/outro)
   storyDuration: number;
   lines: StoryLine[];
   theme: ThemeConfig;
   defaultCharacter: CharacterConfig;
   postSettings: PostSettings;
   speechEnvelope?: number[];
+  customImages?: Record<string, HTMLImageElement | null>;
 }
 
 export function getTimelineOffsets(
   postSettings: PostSettings,
   storyDuration: number
-): { introDur: number; outroDur: number; totalDuration: number } {
+): { introDur: number; quizDur: number; outroDur: number; totalDuration: number } {
   const introDur = postSettings.showIntro && postSettings.title.trim() ? INTRO_DURATION : 0;
+  const quizDur =
+    postSettings.showQuiz &&
+    postSettings.quiz?.question?.trim() &&
+    Array.isArray(postSettings.quiz.options) &&
+    postSettings.quiz.options.filter(Boolean).length >= 2 &&
+    storyDuration > 0
+      ? QUIZ_DURATION
+      : 0;
   const outroDur = postSettings.showOutro && storyDuration > 0 ? OUTRO_DURATION : 0;
   return {
     introDur,
+    quizDur,
     outroDur,
-    totalDuration: introDur + Math.max(0, storyDuration) + outroDur,
+    totalDuration: introDur + Math.max(0, storyDuration) + quizDur + outroDur,
   };
 }
 
@@ -381,37 +401,61 @@ function drawKeyTermBadge(
   w: number,
   h: number,
   lineElapsed: number,
-  theme: ThemeConfig
+  theme: ThemeConfig,
+  stepLabel?: string
 ) {
-  const cleaned = term.trim();
-  if (!cleaned) return;
+  const cleanedTerm = term.trim();
+  const cleanedStep = (stepLabel ?? '').trim();
+  if (!cleanedTerm && !cleanedStep) return;
   const s = getScale(w, h);
   const enter = Math.max(0, Math.min(1, lineElapsed / 0.28));
   const ease = 1 - Math.pow(1 - enter, 3);
-  const fontSize = Math.max(17, Math.round(23 * s));
+  const fontSize = Math.max(17, Math.round(22 * s));
 
   ctx.save();
-  ctx.font = `800 ${fontSize}px "Noto Sans Bengali", sans-serif`;
-  const tw = ctx.measureText(cleaned).width;
-  const maxW = w * 0.72;
-  const bw = Math.min(maxW, tw + 46 * s);
-  const bh = 46 * s;
-  const bx = 22 * s - (1 - ease) * 32 * s;
-  const by = 22 * s;
-
   ctx.globalAlpha = ease;
-  ctx.fillStyle = '#0f766e';
-  ctx.strokeStyle = theme.subtitleFill;
-  ctx.lineWidth = Math.max(2.5, 3 * s);
-  ctx.beginPath();
-  ctx.roundRect(bx, by, bw, bh, 14 * s);
-  ctx.fill();
-  ctx.stroke();
+  let cursorX = 22 * s - (1 - ease) * 32 * s;
+  const by = 22 * s;
+  const bh = 44 * s;
 
-  ctx.fillStyle = '#fef08a';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText(cleaned, bx + bw * 0.5, by + bh * 0.52, bw - 20 * s);
+  if (cleanedStep) {
+    ctx.font = `800 ${Math.max(15, Math.round(20 * s))}px "Noto Sans Bengali", sans-serif`;
+    const sw = ctx.measureText(cleanedStep).width;
+    const sbw = Math.min(w * 0.34, sw + 30 * s);
+    ctx.fillStyle = '#ea580c';
+    ctx.strokeStyle = '#fef08a';
+    ctx.lineWidth = Math.max(2.2, 2.6 * s);
+    ctx.beginPath();
+    ctx.roundRect(cursorX, by, sbw, bh, 14 * s);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#ffffff';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(cleanedStep, cursorX + sbw * 0.5, by + bh * 0.52, sbw - 14 * s);
+    cursorX += sbw + 10 * s;
+  }
+
+  if (cleanedTerm) {
+    ctx.font = `800 ${fontSize}px "Noto Sans Bengali", sans-serif`;
+    const tw = ctx.measureText(cleanedTerm).width;
+    const maxW = Math.max(120 * s, w * 0.68 - cursorX);
+    const bw = Math.min(maxW, tw + 40 * s);
+
+    ctx.fillStyle = '#0f766e';
+    ctx.strokeStyle = theme.subtitleFill;
+    ctx.lineWidth = Math.max(2.4, 2.8 * s);
+    ctx.beginPath();
+    ctx.roundRect(cursorX, by, bw, bh, 14 * s);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#fef08a';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(cleanedTerm, cursorX + bw * 0.5, by + bh * 0.52, bw - 18 * s);
+  }
   ctx.restore();
 }
 
@@ -695,6 +739,365 @@ function drawOutroCard(
   drawCharacter(ctx, w * 0.7, baseY, cs, CHARACTER_MAP.dadu, 'cheer', t + 0.6, o, lw);
 }
 
+/**
+ * Animated Comparison / Before–After Split-Screen Overlay Card
+ */
+function drawCompareOverlay(
+  ctx: CanvasRenderingContext2D,
+  compare: CompareData,
+  w: number,
+  h: number,
+  lineElapsed: number
+) {
+  const s = getScale(w, h);
+  const isPortrait = h > w;
+  const enter = Math.max(0, Math.min(1, lineElapsed / 0.35));
+  const ease = 1 - Math.pow(1 - enter, 3);
+  const gap = 16 * s;
+  const totalW = isPortrait ? w * 0.9 : w * 0.66;
+  const cardW = (totalW - gap) * 0.5;
+  const cardH = (isPortrait ? 132 : 122) * s;
+  const startX = isPortrait ? (w - totalW) * 0.5 : (w - totalW) * 0.5;
+  const cardY = isPortrait ? h * 0.24 : h * 0.16;
+
+  ctx.save();
+  ctx.globalAlpha = ease;
+
+  const drawSide = (
+    x: number,
+    title: string,
+    body: string,
+    bg: string,
+    border: string,
+    badge: string,
+    slideDir: number
+  ) => {
+    const sx = x + slideDir * (1 - ease) * 60 * s;
+    ctx.fillStyle = bg;
+    ctx.strokeStyle = border;
+    ctx.lineWidth = Math.max(2.5, 3.2 * s);
+    ctx.beginPath();
+    ctx.roundRect(sx, cardY, cardW, cardH, 20 * s);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = border;
+    ctx.beginPath();
+    ctx.roundRect(sx + 12 * s, cardY + 12 * s, cardW - 24 * s, 32 * s, 10 * s);
+    ctx.fill();
+
+    ctx.fillStyle = '#ffffff';
+    ctx.font = `800 ${Math.max(14, Math.round(18 * s))}px "Noto Sans Bengali", sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(`${badge} ${title}`, sx + cardW * 0.5, cardY + 29 * s, cardW - 32 * s);
+
+    ctx.fillStyle = '#f8fafc';
+    ctx.font = `700 ${Math.max(14, Math.round(19 * s))}px "Noto Sans Bengali", sans-serif`;
+    const bodyLines = wrapTextSafely(ctx, body, cardW - 28 * s, 2);
+    const lh = Math.max(20, 26 * s);
+    bodyLines.forEach((ln, idx) => {
+      const ly = cardY + 78 * s + (idx - (bodyLines.length - 1) * 0.5) * lh;
+      ctx.fillText(ln, sx + cardW * 0.5, ly, cardW - 24 * s);
+    });
+  };
+
+  drawSide(
+    startX,
+    compare.leftTitle || 'আগে / ছাড়া',
+    compare.leftText,
+    'rgba(127, 29, 29, 0.9)',
+    '#f43f5e',
+    '✕',
+    -1
+  );
+  drawSide(
+    startX + cardW + gap,
+    compare.rightTitle || 'পরে / সমাধান',
+    compare.rightText,
+    'rgba(6, 78, 59, 0.92)',
+    '#10b981',
+    '✓',
+    1
+  );
+
+  // Center VS pill
+  const vx = startX + cardW + gap * 0.5;
+  const vy = cardY + cardH * 0.5;
+  ctx.fillStyle = '#facc15';
+  ctx.strokeStyle = '#0f172a';
+  ctx.lineWidth = Math.max(2, 2.5 * s);
+  ctx.beginPath();
+  ctx.arc(vx, vy, 20 * s, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = '#0f172a';
+  ctx.font = `900 ${Math.max(12, Math.round(15 * s))}px "Noto Sans Bengali", sans-serif`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('VS', vx, vy + 1);
+
+  ctx.restore();
+}
+
+/**
+ * Animated Step Flow-Chart Overlay lighting up each step in sequence!
+ */
+function drawFlowChartOverlay(
+  ctx: CanvasRenderingContext2D,
+  steps: string[],
+  w: number,
+  h: number,
+  lineProgress: number
+) {
+  const cleanSteps = steps.map((st) => st.trim()).filter(Boolean).slice(0, 4);
+  if (cleanSteps.length < 2) return;
+  const s = getScale(w, h);
+  const isPortrait = h > w;
+  const activeStep = Math.min(cleanSteps.length - 1, Math.floor(lineProgress * cleanSteps.length));
+
+  const maxTotalW = isPortrait ? w * 0.92 : w * 0.78;
+  const arrowW = 28 * s;
+  const pillW = (maxTotalW - arrowW * (cleanSteps.length - 1)) / cleanSteps.length;
+  const pillH = 48 * s;
+  const startX = (w - maxTotalW) * 0.5;
+  const barY = isPortrait ? h * 0.25 : h * 0.14;
+
+  ctx.save();
+  cleanSteps.forEach((step, idx) => {
+    const px = startX + idx * (pillW + arrowW);
+    const isLit = idx <= activeStep;
+    const isCurrent = idx === activeStep;
+
+    ctx.fillStyle = isCurrent
+      ? '#f59e0b'
+      : isLit
+      ? '#0f766e'
+      : 'rgba(15, 23, 42, 0.76)';
+    ctx.strokeStyle = isCurrent ? '#fef08a' : isLit ? '#5eead4' : 'rgba(255,255,255,0.35)';
+    ctx.lineWidth = Math.max(2, (isCurrent ? 3 : 2) * s);
+    ctx.beginPath();
+    ctx.roundRect(px, barY, pillW, pillH, 14 * s);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = isCurrent ? '#0f172a' : '#ffffff';
+    ctx.font = `800 ${Math.max(13, Math.round(17 * s))}px "Noto Sans Bengali", sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(step, px + pillW * 0.5, barY + pillH * 0.52, pillW - 14 * s);
+
+    if (idx < cleanSteps.length - 1) {
+      const ax = px + pillW + arrowW * 0.5;
+      const ay = barY + pillH * 0.5;
+      ctx.fillStyle = idx < activeStep ? '#fde047' : 'rgba(255,255,255,0.6)';
+      ctx.font = `900 ${Math.max(15, Math.round(22 * s))}px sans-serif`;
+      ctx.fillText('→', ax, ay + 1);
+    }
+  });
+  ctx.restore();
+}
+
+/**
+ * Framed Picture-in-Picture real photo overlay (user's own farm/cow/lab image!).
+ */
+function drawCustomPhotoCard(
+  ctx: CanvasRenderingContext2D,
+  img: HTMLImageElement,
+  w: number,
+  h: number,
+  lineElapsed: number,
+  lineProgress: number,
+  hasCameo: boolean
+) {
+  if (!img.complete || img.naturalWidth === 0) return;
+  const s = getScale(w, h);
+  const isPortrait = h > w;
+  const enter = Math.max(0, Math.min(1, lineElapsed / 0.32));
+  const ease = 1 - Math.pow(1 - enter, 3);
+
+  const boxW = isPortrait ? w * 0.62 : w * 0.34;
+  const boxH = boxW * 0.68;
+  const boxX = isPortrait ? (w - boxW) * 0.5 : hasCameo ? w * 0.08 : w * 0.58;
+  const boxY = (isPortrait ? h * 0.21 : h * 0.17) + (1 - ease) * -28 * s;
+
+  ctx.save();
+  ctx.globalAlpha = ease;
+
+  // Soft shadow
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.35)';
+  ctx.beginPath();
+  ctx.roundRect(boxX + 6 * s, boxY + 8 * s, boxW, boxH, 20 * s);
+  ctx.fill();
+
+  // Clip & draw image with gentle Ken Burns zoom
+  ctx.save();
+  ctx.beginPath();
+  ctx.roundRect(boxX, boxY, boxW, boxH, 18 * s);
+  ctx.clip();
+
+  const imgRatio = img.naturalWidth / img.naturalHeight;
+  const boxRatio = boxW / boxH;
+  let dw = boxW;
+  let dh = boxH;
+  if (imgRatio > boxRatio) {
+    dh = boxH;
+    dw = boxH * imgRatio;
+  } else {
+    dw = boxW;
+    dh = boxW / imgRatio;
+  }
+  const zoom = 1 + lineProgress * 0.08;
+  dw *= zoom;
+  dh *= zoom;
+  ctx.drawImage(img, boxX + (boxW - dw) * 0.5, boxY + (boxH - dh) * 0.5, dw, dh);
+  ctx.restore();
+
+  // Crisp white border frame
+  ctx.strokeStyle = '#ffffff';
+  ctx.lineWidth = Math.max(3, 5 * s);
+  ctx.beginPath();
+  ctx.roundRect(boxX, boxY, boxW, boxH, 18 * s);
+  ctx.stroke();
+
+  // Small top pill label
+  ctx.fillStyle = '#0f766e';
+  ctx.beginPath();
+  ctx.roundRect(boxX + 12 * s, boxY + 12 * s, 96 * s, 26 * s, 13 * s);
+  ctx.fill();
+  ctx.fillStyle = '#fef08a';
+  ctx.font = `800 ${Math.max(11, Math.round(14 * s))}px "Noto Sans Bengali", sans-serif`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('বাস্তব চিত্র', boxX + 60 * s, boxY + 26 * s);
+
+  ctx.restore();
+}
+
+/**
+ * Interactive 1-Question Quiz End-Card (boosts Facebook/YouTube comments & retention!).
+ */
+function drawQuizCard(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  t: number,
+  quiz: QuizData,
+  theme: ThemeConfig
+) {
+  const s = getScale(w, h);
+  const lw = getOutlineWidth(w, h);
+  const isPortrait = h > w;
+  const reveal = t >= 2.55;
+  const countdownP = Math.max(0, Math.min(1, t / 2.55));
+
+  fillSky(ctx, w, h, '#0f172a', '#0f766e');
+
+  for (let i = 0; i < 8; i++) {
+    drawStar(
+      ctx,
+      ((i * 137 + 40) % Math.max(100, w - 40)) + 20,
+      ((i * 89 + 30) % Math.max(100, h - 80)) + 30,
+      (7 + (i % 3) * 4) * s,
+      reveal ? '#4ade80' : '#fde047',
+      t * 1.1 + i
+    );
+  }
+
+  // Top quiz badge
+  const pillW = 240 * s;
+  const pillH = 44 * s;
+  ctx.fillStyle = '#f59e0b';
+  ctx.strokeStyle = '#fef08a';
+  ctx.lineWidth = lw;
+  ctx.beginPath();
+  ctx.roundRect((w - pillW) * 0.5, h * 0.1, pillW, pillH, 22 * s);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = '#0f172a';
+  ctx.font = `900 ${Math.round(24 * s)}px "Noto Sans Bengali", sans-serif`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(reveal ? 'সঠিক উত্তর!' : 'কুইজ চ্যালেঞ্জ!', w * 0.5, h * 0.1 + pillH * 0.52);
+
+  // Question box
+  const qSize = Math.round((isPortrait ? 34 : 38) * Math.max(0.84, s));
+  ctx.font = `800 ${qSize}px "Noto Sans Bengali", sans-serif`;
+  const qLines = wrapTextSafely(ctx, quiz.question, w * 0.84, 2);
+  const qY = h * (isPortrait ? 0.28 : 0.28);
+  ctx.fillStyle = '#ffffff';
+  qLines.forEach((ln, i) => {
+    ctx.fillText(ln, w * 0.5, qY + (i - (qLines.length - 1) * 0.5) * qSize * 1.35);
+  });
+
+  // Answer options
+  const opts = quiz.options.filter(Boolean).slice(0, 3);
+  const letters = ['ক', 'খ', 'গ'];
+  const optW = Math.min(w * 0.84, 680 * s);
+  const optH = (isPortrait ? 66 : 62) * s;
+  const optGap = 16 * s;
+  const firstY = h * (isPortrait ? 0.43 : 0.44);
+
+  opts.forEach((opt, i) => {
+    const oy = firstY + i * (optH + optGap);
+    const ox = (w - optW) * 0.5;
+    const isCorrect = i === quiz.correctIndex;
+
+    ctx.fillStyle = reveal
+      ? isCorrect
+        ? '#16a34a'
+        : 'rgba(15, 23, 42, 0.55)'
+      : 'rgba(255, 255, 255, 0.94)';
+    ctx.strokeStyle = reveal
+      ? isCorrect
+        ? '#fde047'
+        : 'rgba(255,255,255,0.2)'
+      : theme.outline;
+    ctx.lineWidth = Math.max(2.5, (reveal && isCorrect ? 4 : 2.5) * s);
+    ctx.beginPath();
+    ctx.roundRect(ox, oy, optW, optH, 18 * s);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = reveal ? (isCorrect ? '#ffffff' : 'rgba(255,255,255,0.55)') : '#0f172a';
+    ctx.font = `800 ${Math.round((isPortrait ? 24 : 26) * s)}px "Noto Sans Bengali", sans-serif`;
+    ctx.textAlign = 'left';
+    ctx.fillText(
+      `${letters[i] ?? i + 1})  ${opt}`,
+      ox + 26 * s,
+      oy + optH * 0.52,
+      optW - 76 * s
+    );
+
+    if (reveal && isCorrect) {
+      ctx.fillStyle = '#fde047';
+      ctx.textAlign = 'right';
+      ctx.fillText('✓', ox + optW - 22 * s, oy + optH * 0.52);
+    }
+  });
+
+  // Countdown bar at bottom
+  const barW = Math.min(w * 0.72, 540 * s);
+  const barH = 12 * s;
+  const barX = (w - barW) * 0.5;
+  const barY = h * 0.84;
+  ctx.fillStyle = 'rgba(255,255,255,0.22)';
+  ctx.beginPath();
+  ctx.roundRect(barX, barY, barW, barH, 6 * s);
+  ctx.fill();
+
+  ctx.fillStyle = reveal ? '#4ade80' : '#facc15';
+  ctx.beginPath();
+  ctx.roundRect(barX, barY, barW * (reveal ? 1 : 1 - countdownP), barH, 6 * s);
+  ctx.fill();
+
+  ctx.fillStyle = '#e2e8f0';
+  ctx.font = `700 ${Math.round(20 * s)}px "Noto Sans Bengali", sans-serif`;
+  ctx.textAlign = 'center';
+  ctx.fillText('কমেন্টে আপনার উত্তর লিখুন!', w * 0.5, h * 0.91);
+}
+
 type TransitionStyle = 'crossfade' | 'zoom_through' | 'slide_left' | 'warm_flash';
 const TRANSITIONS: TransitionStyle[] = ['crossfade', 'zoom_through', 'slide_left', 'warm_flash'];
 
@@ -822,9 +1225,10 @@ export function renderVideoFrame(opts: RenderFrameOptions): number {
     defaultCharacter,
     postSettings,
     speechEnvelope,
+    customImages,
   } = opts;
 
-  const { introDur, totalDuration } = getTimelineOffsets(postSettings, storyDuration);
+  const { introDur, quizDur, totalDuration } = getTimelineOffsets(postSettings, storyDuration);
   const safeTotal = Math.max(0.1, totalDuration);
   const t = Math.max(0, Math.min(safeTotal, currentTime));
 
@@ -850,14 +1254,21 @@ export function renderVideoFrame(opts: RenderFrameOptions): number {
     return -1;
   }
 
-  // 2) OUTRO CTA CARD
+  // 2) QUIZ CARD (before Outro)
   const storyTime = t - introDur;
-  if (storyTime >= storyDuration && postSettings.showOutro) {
+  if (storyTime >= storyDuration && quizDur > 0 && storyTime < storyDuration + quizDur && postSettings.quiz) {
+    drawQuizCard(ctx, w, h, storyTime - storyDuration, postSettings.quiz, theme);
+    drawTopProgressBar(ctx, t / safeTotal, w, h, theme);
+    return lines.length - 1;
+  }
+
+  // 3) OUTRO CTA CARD
+  if (storyTime >= storyDuration + quizDur && postSettings.showOutro) {
     drawOutroCard(
       ctx,
       w,
       h,
-      storyTime - storyDuration,
+      storyTime - storyDuration - quizDur,
       postSettings.outroText,
       postSettings.channelName,
       theme
@@ -866,7 +1277,7 @@ export function renderVideoFrame(opts: RenderFrameOptions): number {
     return lines.length - 1;
   }
 
-  // 3) STORY SCENE
+  // 4) STORY SCENE
   const clampedStoryT = Math.max(0, Math.min(storyDuration, storyTime));
   let activeIdx = lines.findIndex((l) => clampedStoryT >= l.start && clampedStoryT < l.end);
   if (activeIdx === -1) {
@@ -886,6 +1297,19 @@ export function renderVideoFrame(opts: RenderFrameOptions): number {
       : activeLine.hasDialogue
       ? 0.65
       : 0.35;
+
+  // STRICT Turn-Taking Lip-Sync:
+  // If a specific co-character is the speaker, ONLY they talk & act — main character listens quietly!
+  const isCoSpeaking = Boolean(
+    activeLine.coCharacterId &&
+      activeLine.speaker &&
+      activeLine.speaker === activeLine.coCharacterId
+  );
+  const mainTalk = isCoSpeaking
+    ? 0
+    : activeLine.speaker && activeLine.speaker !== 'narrator'
+    ? Math.max(0.42, talkAmount)
+    : talkAmount;
 
   // Emotion-driven cinematic camera choreography + dynamic shot framing (wide / medium / closeup)
   const cam = getEmotionCamera(activeLine.emotion, activeIdx, lineProgress, t, w, h);
@@ -915,9 +1339,10 @@ export function renderVideoFrame(opts: RenderFrameOptions): number {
     t,
     theme,
     activeChar,
-    talkAmount,
+    mainTalk,
     activeLine.emotion,
-    activeLine.keyTerm
+    activeLine.keyTerm,
+    isCoSpeaking ? 'none' : activeLine.action
   );
   ctx.restore();
 
@@ -947,7 +1372,8 @@ export function renderVideoFrame(opts: RenderFrameOptions): number {
         prevChar,
         prevTalk,
         prevLine.emotion,
-        prevLine.keyTerm
+        prevLine.keyTerm,
+        prevLine.action
       );
       buffer.ctx.restore();
 
@@ -992,13 +1418,102 @@ export function renderVideoFrame(opts: RenderFrameOptions): number {
   // Mood-matched atmospheric particle overlay for lively, dynamic cinema feel
   drawAtmosphereParticles(ctx, w, h, t, activeLine.emotion);
 
-  // Floating science / DVM keyTerm explainer callout badge
-  if (activeLine.keyTerm) {
-    drawKeyTermBadge(ctx, activeLine.keyTerm, w, h, lineElapsed, theme);
+  // Guarantee EVERY line visibly shows its speaking/acting character on stage!
+  // Scenic backdrops (river, sunrise, night_sky, mountain, city, ocean, etc.) have hasCharacter: false,
+  // so previously NO character appeared to act out the sentence!
+  const sceneHasChar = Boolean(SCENE_META_MAP[activeLine.sceneId]?.hasCharacter);
+  const cameoSide: 'left' | 'right' = activeLine.sceneId === 'diagram_board' ? 'left' : 'right';
+  const hasCameo = Boolean(activeLine.coCharacterId && CHARACTER_MAP[activeLine.coCharacterId]);
+  const showMainOnStage = !sceneHasChar;
+  const mainStageSide: 'left' | 'right' = hasCameo && cameoSide === 'left' ? 'right' : 'left';
+  const isMainSpeakingNow = !isCoSpeaking && (
+    Boolean(activeLine.speaker && activeLine.speaker !== 'narrator') || mainTalk > 0.14
+  );
+
+  if (showMainOnStage) {
+    drawCoCharacterCameo(
+      ctx,
+      w,
+      h,
+      t,
+      lineElapsed,
+      activeChar,
+      activeLine.action === 'teach' || activeLine.action === 'explain' || activeChar.isVet
+        ? 'explain'
+        : activeLine.action === 'think'
+        ? 'ask'
+        : 'listen',
+      theme.outline,
+      getOutlineWidth(w, h),
+      mainTalk,
+      activeLine.emotion,
+      mainStageSide,
+      isMainSpeakingNow,
+      isCoSpeaking ? 'none' : activeLine.action
+    );
   }
 
-  // Cute cartoon speech bubble for quoted dialogue!
-  if (activeLine.hasDialogue && activeLine.dialogueText) {
+  // Auto-added helper/companion character stepping in to explain, ask, or react!
+  if (hasCameo && activeLine.coCharacterId) {
+    const coChar = CHARACTER_MAP[activeLine.coCharacterId];
+    const coRole =
+      activeLine.coCharacterRole ?? (activeLine.coCharacterId === 'vet' ? 'explain' : 'listen');
+    drawCoCharacterCameo(
+      ctx,
+      w,
+      h,
+      t,
+      lineElapsed,
+      coChar,
+      coRole,
+      theme.outline,
+      getOutlineWidth(w, h),
+      talkAmount,
+      activeLine.emotion,
+      cameoSide,
+      isCoSpeaking,
+      isCoSpeaking ? activeLine.action : undefined
+    );
+  }
+
+  // Optional user-uploaded real photo (cow/calf/poultry/lab slide) framed as PiP card!
+  const customImg = customImages?.[activeLine.overrideKey];
+  if (customImg) {
+    drawCustomPhotoCard(ctx, customImg, w, h, lineElapsed, lineProgress, hasCameo || showMainOnStage);
+  }
+
+  // Animated Comparison / Before–After Split-Screen Card
+  if (activeLine.compare && (activeLine.compare.leftText || activeLine.compare.rightText)) {
+    drawCompareOverlay(ctx, activeLine.compare, w, h, lineElapsed);
+  } else if (activeLine.flowSteps && activeLine.flowSteps.length >= 2) {
+    // Animated Step Flow-Chart lighting up sequentially!
+    drawFlowChartOverlay(ctx, activeLine.flowSteps, w, h, lineProgress);
+  }
+
+  // Floating science / DVM keyTerm explainer callout badge & step marker
+  const hasTopLeftBadge = Boolean(activeLine.keyTerm || activeLine.stepLabel);
+  if (hasTopLeftBadge) {
+    drawKeyTermBadge(
+      ctx,
+      activeLine.keyTerm || '',
+      w,
+      h,
+      lineElapsed,
+      theme,
+      activeLine.stepLabel
+    );
+  }
+
+  // Live Active-Speaker Nameplate Badge ("ডাঃ কান্ত বলছেন") when a character speaks!
+  if (activeLine.speaker && activeLine.speaker !== 'narrator') {
+    const spChar = CHARACTER_MAP[activeLine.speaker];
+    if (spChar) {
+      drawSpeakingIndicatorBadge(ctx, spChar.name, w, h, t, hasTopLeftBadge);
+    }
+  }
+
+  // Cute cartoon speech bubble aimed strictly at whichever character is speaking!
+  if (activeLine.hasDialogue && activeLine.dialogueText && !activeLine.compare) {
     drawSpeechBubble(
       ctx,
       activeLine.dialogueText,
@@ -1006,7 +1521,8 @@ export function renderVideoFrame(opts: RenderFrameOptions): number {
       h,
       t,
       theme.outline,
-      getOutlineWidth(w, h)
+      getOutlineWidth(w, h),
+      isCoSpeaking ? cameoSide : showMainOnStage ? mainStageSide : 'center'
     );
   }
 

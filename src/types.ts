@@ -129,6 +129,36 @@ export type EmotionId =
 
 export type SpeakerId = 'narrator' | 'rafi' | 'mina' | 'dadu' | 'vet';
 
+export type ActionId =
+  | 'none'
+  | 'explain'
+  | 'vaccinate'
+  | 'inspect'
+  | 'study'
+  | 'checkup'
+  | 'walk'
+  | 'cry'
+  | 'celebrate'
+  | 'think'
+  | 'care'
+  | 'call'
+  | 'teach';
+
+export type CoCharacterRole = 'explain' | 'listen' | 'ask';
+
+export interface CompareData {
+  leftTitle: string;
+  leftText: string;
+  rightTitle: string;
+  rightText: string;
+}
+
+export interface QuizData {
+  question: string;
+  options: string[];
+  correctIndex: number;
+}
+
 export interface LineDirection {
   index: number;
   sceneId: SceneId;
@@ -139,7 +169,15 @@ export interface LineDirection {
   shot?: ShotAngle;
   sfx?: SfxId;
   keyTerm?: string;
+  action?: ActionId;
+  coCharacterId?: CharacterId | 'none';
+  coCharacterRole?: CoCharacterRole;
+  stepLabel?: string;
+  compare?: CompareData;
+  flowSteps?: string[];
 }
+
+export type VoicePace = 'slow' | 'normal' | 'fast';
 
 export interface StoryLine {
   id: number;
@@ -155,9 +193,16 @@ export interface StoryLine {
   emotion?: EmotionId;
   speaker?: SpeakerId;
   voiceStyle?: string;
+  scriptCue?: string;
   shot?: ShotAngle;
   sfx?: SfxId;
   keyTerm?: string;
+  action?: ActionId;
+  coCharacterId?: CharacterId;
+  coCharacterRole?: CoCharacterRole;
+  stepLabel?: string;
+  compare?: CompareData;
+  flowSteps?: string[];
 }
 
 export interface PauseSegment {
@@ -196,6 +241,8 @@ export interface PostSettings {
   sfxEnabled: boolean;
   subtitleStyle: SubtitleStyle;
   explainerMode: boolean;
+  showQuiz?: boolean;
+  quiz?: QuizData;
 }
 
 export interface ExportSegment {

@@ -20,9 +20,11 @@ import {
   X,
 } from 'lucide-react';
 import {
+  ActionId,
   AspectRatio,
   AudioAnalysis,
   BgmMood,
+  CoCharacterRole,
   CharacterId,
   ChunkAnchor,
   EmotionId,
@@ -31,6 +33,7 @@ import {
   SceneId,
   SpeakerId,
   ThemeId,
+  VoicePace,
 } from './types';
 import { CHARACTER_MAP, CHARACTERS, SAMPLE_STORY, THEME_MAP, THEMES } from './data/themes';
 import {
@@ -40,6 +43,7 @@ import {
   formatBnTime,
   makeLineOverrideKey,
   MAX_VIDEO_DURATION_SEC,
+  parseScriptLine,
   splitStoryIntoLines,
   toBnDigits,
 } from './utils/storyParser';
@@ -55,6 +59,7 @@ import {
   EMOTION_LABELS_BN,
   generateStoryAiVoice,
   SPEAKER_LABELS_BN,
+  VOICE_PACE_OPTIONS,
 } from './utils/aiVoice';
 import { StudioPreview } from './components/StudioPreview';
 import { CharacterThumbnail } from './components/CharacterThumbnail';
@@ -82,6 +87,12 @@ const DEFAULT_POST_SETTINGS: PostSettings = {
   sfxEnabled: true,
   subtitleStyle: 'viral_pop',
   explainerMode: false,
+  showQuiz: false,
+  quiz: {
+    question: '',
+    options: ['', '', ''],
+    correctIndex: 0,
+  },
 };
 
 const BGM_MOOD_OPTIONS: Array<{ id: BgmMood; label: string }> = [
@@ -102,6 +113,28 @@ const SFX_LABELS_BN: Record<string, string> = {
   flashback: 'স্মৃতি',
 };
 
+const ACTION_LABELS_BN: Record<ActionId, string> = {
+  none: '',
+  explain: 'ব্যাখ্যা করছে',
+  vaccinate: 'টিকা দিচ্ছে',
+  inspect: 'পরীক্ষা করছে',
+  study: 'বই পড়ছে',
+  checkup: 'চেকআপ করছে',
+  walk: 'হাঁটছে',
+  cry: 'কাঁদছে',
+  celebrate: 'উৎসব করছে',
+  think: 'ভাবছে / প্রশ্ন',
+  care: 'যত্ন নিচ্ছে',
+  call: 'ফোনে বলছে',
+  teach: 'বোর্ডে বোঝাচ্ছে',
+};
+
+const CO_ROLE_LABELS_BN: Record<CoCharacterRole, string> = {
+  explain: 'বোঝাচ্ছেন',
+  listen: 'শুনছেন',
+  ask: 'প্রশ্ন করছেন',
+};
+
 type AiDirectionEntry = {
   sceneId: SceneId;
   characterId: CharacterId;
@@ -111,6 +144,12 @@ type AiDirectionEntry = {
   shot?: LineDirection['shot'];
   sfx?: LineDirection['sfx'];
   keyTerm?: string;
+  action?: ActionId;
+  coCharacterId?: CharacterId | 'none';
+  coCharacterRole?: CoCharacterRole;
+  stepLabel?: string;
+  compare?: LineDirection['compare'];
+  flowSteps?: string[];
 };
 
 type AiDirectionMap = Record<string, AiDirectionEntry>;
@@ -140,6 +179,12 @@ function mapDirectionsByKey(lines: string[], directions: LineDirection[]): AiDir
       shot: d.shot,
       sfx: d.sfx,
       keyTerm: d.keyTerm,
+      action: d.action,
+      coCharacterId: d.coCharacterId,
+      coCharacterRole: d.coCharacterRole,
+      stepLabel: d.stepLabel,
+      compare: d.compare,
+      flowSteps: d.flowSteps,
     };
   }
   return out;
@@ -206,6 +251,10 @@ export default function App() {
       ? initialDraft.characterOverrides
       : {}
   );
+  const [actionOverrides, setActionOverrides] = useState<Record<string, ActionId>>({});
+  const [coCharOverrides, setCoCharOverrides] = useState<Record<string, CharacterId | 'none'>>({});
+  const [customImages, setCustomImages] = useState<Record<string, HTMLImageElement | null>>({});
+  const customImageUrlsRef = useRef<Record<string, string>>({});
   const [postSettings, setPostSettings] = useState<PostSettings>({
     ...DEFAULT_POST_SETTINGS,
     ...(initialDraft.postSettings ?? {}),
@@ -221,6 +270,8 @@ export default function App() {
 
   // Server-side Bengali AI Voice & Smart Story Director state
   const [aiVoiceId, setAiVoiceId] = useState<AiVoicePresetId>('auto');
+  const [voicePace, setVoicePace] = useState<VoicePace>('normal');
+  const storyTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const [aiDirections, setAiDirections] = useState<AiDirectionMap>({});
   const [aiDirectionsSnapshot, setAiDirectionsSnapshot] = useState<string | null>(null);
   const [isAnalyzingStory, setIsAnalyzingStory] = useState(false);
@@ -304,10 +355,76 @@ export default function App() {
         characterId,
         sceneOverrides,
         characterOverrides,
-        aiDirections
+        aiDirections,
+        actionOverrides,
+        coCharOverrides
       ),
-    [splitLines, audioAnalysis, characterId, sceneOverrides, characterOverrides, aiDirections]
+    [
+      splitLines,
+      audioAnalysis,
+      characterId,
+      sceneOverrides,
+      characterOverrides,
+      aiDirections,
+      actionOverrides,
+      coCharOverrides,
+    ]
   );
+
+  // Clean up any custom uploaded photo object URLs on unmount
+  useEffect(() => {
+    const urlMap = customImageUrlsRef.current;
+    return () => {
+      Object.values(urlMap).forEach((u) => {
+        try {
+          URL.revokeObjectURL(u);
+        } catch {
+          // ignore
+        }
+      });
+    };
+  }, []);
+
+  const handleCustomPhotoUpload = (key: string, file: File | undefined) => {
+    if (!file) return;
+    const prevUrl = customImageUrlsRef.current[key];
+    if (prevUrl) {
+      try {
+        URL.revokeObjectURL(prevUrl);
+      } catch {
+        // ignore
+      }
+    }
+    const url = URL.createObjectURL(file);
+    customImageUrlsRef.current[key] = url;
+    const img = new Image();
+    img.onload = () => {
+      setCustomImages((prev) => ({ ...prev, [key]: img }));
+      invalidateExport();
+    };
+    img.onerror = () => {
+      setErrorMsg('ছবিটি পড়া যায়নি। অনুগ্রহ করে JPG বা PNG ছবি বেছে নিন।');
+    };
+    img.src = url;
+  };
+
+  const handleRemoveCustomPhoto = (key: string) => {
+    const prevUrl = customImageUrlsRef.current[key];
+    if (prevUrl) {
+      try {
+        URL.revokeObjectURL(prevUrl);
+      } catch {
+        // ignore
+      }
+      delete customImageUrlsRef.current[key];
+    }
+    setCustomImages((prev) => {
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+    invalidateExport();
+  };
 
   const storyDuration = useMemo(() => {
     if (audioAnalysis && audioAnalysis.duration > 0) {
@@ -435,7 +552,7 @@ export default function App() {
     setErrorMsg(null);
     setIsAnalyzingStory(true);
     try {
-      const { directions, hookText } = await analyzeStoryWithAI(
+      const { directions, hookText, quiz } = await analyzeStoryWithAI(
         splitLines,
         undefined,
         postSettings.explainerMode
@@ -443,8 +560,16 @@ export default function App() {
       const nextMap = mapDirectionsByKey(splitLines, directions);
       setAiDirections(nextMap);
       setAiDirectionsSnapshot(snapshot);
+      const nextPatch: Partial<PostSettings> = {};
       if (hookText && !postSettings.hookText.trim()) {
-        updatePostSettings({ hookText });
+        nextPatch.hookText = hookText;
+      }
+      if (quiz?.question && (!postSettings.quiz?.question?.trim())) {
+        nextPatch.quiz = quiz;
+        nextPatch.showQuiz = true;
+      }
+      if (Object.keys(nextPatch).length > 0) {
+        updatePostSettings(nextPatch);
       }
       invalidateExport();
       return nextMap;
@@ -480,7 +605,7 @@ export default function App() {
       if (needsAnalysis) {
         setVoiceStatusLabel('গল্প বুঝে চরিত্র, দৃশ্য, আবেগ ও হুক নির্ধারণ হচ্ছে...');
         try {
-          const { directions, hookText } = await analyzeStoryWithAI(
+          const { directions, hookText, quiz } = await analyzeStoryWithAI(
             splitLines,
             controller.signal,
             postSettings.explainerMode
@@ -488,8 +613,16 @@ export default function App() {
           activeDirections = mapDirectionsByKey(splitLines, directions);
           setAiDirections(activeDirections);
           setAiDirectionsSnapshot(snapshot);
+          const nextPatch: Partial<PostSettings> = {};
           if (hookText && !postSettings.hookText.trim()) {
-            updatePostSettings({ hookText });
+            nextPatch.hookText = hookText;
+          }
+          if (quiz?.question && !postSettings.quiz?.question?.trim()) {
+            nextPatch.quiz = quiz;
+            nextPatch.showQuiz = true;
+          }
+          if (Object.keys(nextPatch).length > 0) {
+            updatePostSettings(nextPatch);
           }
         } catch (analyzeErr) {
           if (controller.signal.aborted) {
@@ -502,12 +635,13 @@ export default function App() {
 
       const lineKeys = computeLineKeys(splitLines);
       const lineMeta = splitLines.map((lineText, idx) => {
+        const parsed = parseScriptLine(lineText);
         const dir = activeDirections[lineKeys[idx]];
-        const local = detectEmotionLocal(lineText);
+        const local = detectEmotionLocal(parsed.spokenText);
         return {
-          speaker: dir?.speaker ?? ('narrator' as SpeakerId),
-          emotion: dir?.emotion ?? local.emotion,
-          style: dir?.style || local.style,
+          speaker: parsed.speaker ?? dir?.speaker ?? ('narrator' as SpeakerId),
+          emotion: parsed.emotion ?? dir?.emotion ?? local.emotion,
+          style: [parsed.styleHint, dir?.style || local.style].filter(Boolean).join('. '),
         };
       });
 
@@ -516,6 +650,7 @@ export default function App() {
         lines: splitLines,
         lineMeta,
         voiceId: aiVoiceId,
+        voicePace,
         signal: controller.signal,
         onProgress: (done, total) => setVoiceProgress({ done, total }),
       });
@@ -619,6 +754,7 @@ export default function App() {
         postSettings,
         audioBuffer,
         speechEnvelope: audioAnalysis?.envelope,
+        customImages,
         segmentStart: activeSegment.start,
         segmentEnd: activeSegment.end,
         segmentLabel: activeSegment.id === 'full' ? undefined : activeSegment.label,
@@ -862,12 +998,56 @@ export default function App() {
               </label>
 
               <textarea
+                ref={storyTextareaRef}
                 value={storyText}
                 onChange={(e) => handleStoryChange(e.target.value)}
                 rows={7}
-                placeholder="এখানে আপনার বাংলা গল্প লিখুন বা পেস্ট করুন। উদ্ধৃতি চিহ্ন (“...”) দিলে কার্টুন স্পিচ বাবল দেখাবে..."
+                placeholder="উদাহরণ: রাফি (কান্নাভেজা কণ্ঠে): আমি আর পারছি না... অথবা [ধীরে ও স্পষ্ট] ভ্যাকসিন শরীরে রোগপ্রতিরোধ তৈরি করে।"
                 className="w-full resize-y rounded-xl border border-slate-300 bg-slate-50/70 p-3.5 text-base leading-relaxed text-slate-900 placeholder:text-slate-400 focus:border-amber-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-amber-200"
               />
+
+              {/* 1-tap inline acting-direction & speaker helper chips */}
+              <div className="mt-2.5 flex flex-wrap gap-1.5">
+                {[
+                  '(হেসে)',
+                  '(কান্নাভেজা কণ্ঠে)',
+                  '(ফিসফিস করে)',
+                  '(রাগান্বিত হয়ে)',
+                  '(অবাক হয়ে)',
+                  '(আক্ষেপ করে)',
+                  '[ধীরে ও স্পষ্ট]',
+                  '[ব্যাখ্যা করে]',
+                  '[বিরতি]',
+                ].map((chip) => (
+                  <button
+                    key={chip}
+                    type="button"
+                    onClick={() => {
+                      const el = storyTextareaRef.current;
+                      const start = el?.selectionStart ?? storyText.length;
+                      const end = el?.selectionEnd ?? storyText.length;
+                      const prefix = start > 0 && !/[\s\n]/.test(storyText[start - 1]) ? ' ' : '';
+                      const suffix = end < storyText.length && !/[\s\n]/.test(storyText[end]) ? ' ' : ' ';
+                      const next =
+                        storyText.slice(0, start) + prefix + chip + suffix + storyText.slice(end);
+                      handleStoryChange(next);
+                      requestAnimationFrame(() => {
+                        if (el) {
+                          const pos = start + prefix.length + chip.length + suffix.length;
+                          el.focus();
+                          el.setSelectionRange(pos, pos);
+                        }
+                      });
+                    }}
+                    className="rounded-lg border border-indigo-200 bg-indigo-50/80 px-2 py-1 text-[11px] font-bold text-indigo-800 transition-colors hover:bg-indigo-100 active:scale-[0.97]"
+                  >
+                    + {chip}
+                  </button>
+                ))}
+              </div>
+              <p className="mt-1.5 text-[11px] text-slate-500">
+                টিপস: <span className="font-semibold text-slate-700">রাফি (কান্নাভেজা কণ্ঠে): আমি আর পারছি না...</span> — ব্র্যাকেটের নির্দেশনা কণ্ঠে পড়া হবে না, অভিনয় ও আবেগে রূপ নেবে!
+              </p>
 
               <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 tabular-nums">
                 <span className={isOverMaxDuration ? 'font-bold text-rose-600' : ''}>
@@ -950,7 +1130,33 @@ export default function App() {
                       </div>
                     </div>
 
-                    <div className="grid grid-cols-2 gap-2">
+                    {/* Voice Pace Selector */}
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200/80 bg-white/80 px-3 py-2">
+                      <span className="text-xs font-bold text-slate-700">কথার গতি:</span>
+                      <div className="flex items-center gap-1.5">
+                        {VOICE_PACE_OPTIONS.map((opt) => {
+                          const active = voicePace === opt.id;
+                          return (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              disabled={isGeneratingVoice || isAnalyzingStory || isExporting}
+                              onClick={() => setVoicePace(opt.id)}
+                              className={`min-h-[32px] rounded-lg px-3 text-xs font-bold transition-all active:scale-[0.97] ${
+                                active
+                                  ? 'text-white shadow-sm'
+                                  : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                              }`}
+                              style={active ? { backgroundColor: activeTheme.uiPrimary } : undefined}
+                            >
+                              {opt.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <div className="grid max-h-[280px] grid-cols-2 gap-2 overflow-y-auto pr-0.5">
                       {AI_VOICE_PRESETS.map((preset) => {
                         const selected = preset.id === aiVoiceId;
                         const spanFull = Boolean(preset.isAutoCast);
@@ -1348,6 +1554,84 @@ export default function App() {
                     className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-slate-50/60 px-3 text-sm text-slate-900 focus:border-amber-500 focus:bg-white focus:outline-none"
                   />
                 </div>
+
+                {/* Optional Interactive 1-Question Quiz End-Card */}
+                <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-amber-900">
+                      শেষে ১-প্রশ্নের কুইজ কার্ড (কমেন্ট বাড়াতে)
+                    </span>
+                    <label className="flex cursor-pointer items-center gap-1.5 text-xs font-semibold text-amber-900">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(postSettings.showQuiz)}
+                        onChange={(e) => updatePostSettings({ showQuiz: e.target.checked })}
+                        style={{ accentColor: activeTheme.uiPrimary }}
+                      />
+                      <span>কুইজ দেখাও</span>
+                    </label>
+                  </div>
+                  {postSettings.showQuiz && (
+                    <div className="mt-2.5 space-y-2">
+                      <input
+                        type="text"
+                        value={postSettings.quiz?.question ?? ''}
+                        onChange={(e) =>
+                          updatePostSettings({
+                            quiz: {
+                              question: e.target.value,
+                              options: postSettings.quiz?.options ?? ['', '', ''],
+                              correctIndex: postSettings.quiz?.correctIndex ?? 0,
+                            },
+                          })
+                        }
+                        placeholder="প্রশ্ন: যেমন ভ্যাকসিন শরীরে কী তৈরি করে?"
+                        className="min-h-[40px] w-full rounded-lg border border-amber-200 bg-white px-3 text-xs text-slate-900 focus:border-amber-500 focus:outline-none"
+                      />
+                      <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-3">
+                        {[0, 1, 2].map((oi) => (
+                          <div key={oi} className="flex items-center gap-1.5">
+                            <input
+                              type="radio"
+                              name="quiz-correct"
+                              checked={(postSettings.quiz?.correctIndex ?? 0) === oi}
+                              onChange={() =>
+                                updatePostSettings({
+                                  quiz: {
+                                    question: postSettings.quiz?.question ?? '',
+                                    options: postSettings.quiz?.options ?? ['', '', ''],
+                                    correctIndex: oi,
+                                  },
+                                })
+                              }
+                              title="সঠিক উত্তর"
+                              style={{ accentColor: '#16a34a' }}
+                            />
+                            <input
+                              type="text"
+                              value={postSettings.quiz?.options?.[oi] ?? ''}
+                              onChange={(e) => {
+                                const nextOpts = [
+                                  ...(postSettings.quiz?.options ?? ['', '', '']),
+                                ];
+                                nextOpts[oi] = e.target.value;
+                                updatePostSettings({
+                                  quiz: {
+                                    question: postSettings.quiz?.question ?? '',
+                                    options: nextOpts,
+                                    correctIndex: postSettings.quiz?.correctIndex ?? 0,
+                                  },
+                                });
+                              }}
+                              placeholder={`অপশন ${toBnDigits(oi + 1)}`}
+                              className="min-h-[36px] w-full rounded-lg border border-amber-200 bg-white px-2.5 text-xs text-slate-900 focus:border-amber-500 focus:outline-none"
+                            />
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
               </div>
             </section>
 
@@ -1523,6 +1807,7 @@ export default function App() {
                 postSettings={postSettings}
                 audioUrl={audioUrl}
                 speechEnvelope={audioAnalysis?.envelope}
+                customImages={customImages}
                 playTrigger={playTrigger}
                 activeLineJump={activeLineJump}
                 isExporting={isExporting}
@@ -1788,9 +2073,30 @@ export default function App() {
                             {EMOTION_LABELS_BN[line.emotion]}
                           </span>
                         )}
+                        {line.scriptCue && (
+                          <span className="rounded-md bg-fuchsia-50 px-1.5 py-0.5 text-[11px] font-bold text-fuchsia-800">
+                            নির্দেশনা: {line.scriptCue}
+                          </span>
+                        )}
                         {line.speaker && line.speaker !== 'narrator' && (
                           <span className="rounded-md bg-indigo-50 px-1.5 py-0.5 text-[11px] font-semibold text-indigo-700">
                             কণ্ঠ: {SPEAKER_LABELS_BN[line.speaker]}
+                          </span>
+                        )}
+                        {line.stepLabel && (
+                          <span className="rounded-md bg-orange-100 px-1.5 py-0.5 text-[11px] font-bold text-orange-800">
+                            {line.stepLabel}
+                          </span>
+                        )}
+                        {line.action && line.action !== 'none' && ACTION_LABELS_BN[line.action] && (
+                          <span className="rounded-md bg-emerald-50 px-1.5 py-0.5 text-[11px] font-bold text-emerald-800">
+                            কাজ: {ACTION_LABELS_BN[line.action]}
+                          </span>
+                        )}
+                        {line.coCharacterId && CHARACTER_MAP[line.coCharacterId] && (
+                          <span className="rounded-md bg-purple-50 px-1.5 py-0.5 text-[11px] font-bold text-purple-800">
+                            সহকারী: {CHARACTER_MAP[line.coCharacterId].name} (
+                            {CO_ROLE_LABELS_BN[line.coCharacterRole ?? 'listen']})
                           </span>
                         )}
                         {line.keyTerm && (
@@ -1803,20 +2109,35 @@ export default function App() {
                             SFX: {SFX_LABELS_BN[line.sfx]}
                           </span>
                         )}
+                        {line.compare && (
+                          <span className="rounded-md bg-rose-50 px-1.5 py-0.5 text-[11px] font-bold text-rose-800">
+                            তুলনা কার্ড
+                          </span>
+                        )}
+                        {line.flowSteps && line.flowSteps.length >= 2 && (
+                          <span className="rounded-md bg-sky-50 px-1.5 py-0.5 text-[11px] font-bold text-sky-800">
+                            ফ্লো-চার্ট
+                          </span>
+                        )}
+                        {customImages[line.overrideKey] && (
+                          <span className="rounded-md bg-green-100 px-1.5 py-0.5 text-[11px] font-bold text-green-800">
+                            বাস্তব ছবি
+                          </span>
+                        )}
                         {line.matchedKeyword ? <span>· শব্দ: “{line.matchedKeyword}”</span> : null}
                         {line.hasDialogue ? <span>· সংলাপ বাবল</span> : null}
                       </div>
                     </div>
                   </button>
 
-                  <div className="grid grid-cols-2 gap-2 md:flex md:shrink-0">
+                  <div className="grid grid-cols-2 gap-2 md:grid-cols-2 md:w-[22rem] md:shrink-0">
                     <select
                       aria-label={`দৃশ্য ${toBnDigits(idx + 1)} পরিবর্তন করুন`}
                       value={line.sceneId}
                       onChange={(e) =>
                         handleSceneOverride(line.overrideKey, idx, e.target.value as SceneId)
                       }
-                      className="min-h-[40px] w-full rounded-xl border border-slate-200 bg-slate-50 px-2.5 text-xs font-semibold text-slate-800 focus:border-amber-500 focus:bg-white focus:outline-none md:w-44"
+                      className="min-h-[38px] w-full rounded-xl border border-slate-200 bg-slate-50 px-2 text-xs font-semibold text-slate-800 focus:border-amber-500 focus:bg-white focus:outline-none"
                     >
                       {SCENE_CATALOG.map((scene) => (
                         <option key={scene.id} value={scene.id}>
@@ -1835,7 +2156,7 @@ export default function App() {
                           e.target.value as CharacterId
                         )
                       }
-                      className="min-h-[40px] w-full rounded-xl border border-slate-200 bg-slate-50 px-2.5 text-xs font-semibold text-slate-800 focus:border-amber-500 focus:bg-white focus:outline-none md:w-28"
+                      className="min-h-[38px] w-full rounded-xl border border-slate-200 bg-slate-50 px-2 text-xs font-semibold text-slate-800 focus:border-amber-500 focus:bg-white focus:outline-none"
                     >
                       {CHARACTERS.map((char) => (
                         <option key={char.id} value={char.id}>
@@ -1843,6 +2164,82 @@ export default function App() {
                         </option>
                       ))}
                     </select>
+
+                    <select
+                      aria-label={`কাজ ${toBnDigits(idx + 1)} পরিবর্তন করুন`}
+                      value={actionOverrides[line.overrideKey] ?? line.action ?? 'none'}
+                      onChange={(e) => {
+                        setActionOverrides((prev) => ({
+                          ...prev,
+                          [line.overrideKey]: e.target.value as ActionId,
+                        }));
+                        invalidateExport();
+                      }}
+                      className="min-h-[38px] w-full rounded-xl border border-slate-200 bg-slate-50 px-2 text-xs font-semibold text-slate-800 focus:border-amber-500 focus:bg-white focus:outline-none"
+                    >
+                      <option value="none">কাজ: স্বাভাবিক</option>
+                      <option value="explain">কাজ: ব্যাখ্যা করছে</option>
+                      <option value="vaccinate">কাজ: টিকা দিচ্ছে</option>
+                      <option value="inspect">কাজ: পরীক্ষা করছে</option>
+                      <option value="checkup">কাজ: চেকআপ করছে</option>
+                      <option value="teach">কাজ: বোর্ডে বোঝাচ্ছে</option>
+                      <option value="study">কাজ: বই পড়ছে</option>
+                      <option value="think">কাজ: ভাবছে / প্রশ্ন</option>
+                      <option value="care">কাজ: যত্ন নিচ্ছে</option>
+                      <option value="call">কাজ: ফোনে বলছে</option>
+                      <option value="walk">কাজ: হাঁটছে</option>
+                      <option value="cry">কাজ: কাঁদছে</option>
+                      <option value="celebrate">কাজ: উৎসব করছে</option>
+                    </select>
+
+                    <div className="flex items-center gap-1.5">
+                      <select
+                        aria-label={`সহকারী ${toBnDigits(idx + 1)} পরিবর্তন করুন`}
+                        value={coCharOverrides[line.overrideKey] ?? line.coCharacterId ?? 'none'}
+                        onChange={(e) => {
+                          setCoCharOverrides((prev) => ({
+                            ...prev,
+                            [line.overrideKey]: e.target.value as CharacterId | 'none',
+                          }));
+                          invalidateExport();
+                        }}
+                        className="min-h-[38px] min-w-0 flex-1 rounded-xl border border-slate-200 bg-slate-50 px-2 text-xs font-semibold text-slate-800 focus:border-amber-500 focus:bg-white focus:outline-none"
+                      >
+                        <option value="none">সহকারী: নেই</option>
+                        {CHARACTERS.filter((c) => c.id !== line.characterId).map((char) => (
+                          <option key={char.id} value={char.id}>
+                            সহ: {char.name}
+                          </option>
+                        ))}
+                      </select>
+
+                      {customImages[line.overrideKey] ? (
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveCustomPhoto(line.overrideKey)}
+                          title="ছবি সরান"
+                          className="flex h-[38px] w-[38px] shrink-0 items-center justify-center rounded-xl border border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100"
+                        >
+                          <X className="h-4 w-4" />
+                        </button>
+                      ) : (
+                        <label
+                          title="নিজের বাস্তব ছবি যোগ করুন"
+                          className="flex h-[38px] w-[38px] shrink-0 cursor-pointer items-center justify-center rounded-xl border border-teal-200 bg-teal-50 text-teal-800 hover:bg-teal-100"
+                        >
+                          <ImageIcon className="h-4 w-4" />
+                          <input
+                            type="file"
+                            accept="image/*"
+                            className="hidden"
+                            onChange={(e) => {
+                              handleCustomPhotoUpload(line.overrideKey, e.target.files?.[0]);
+                              e.target.value = '';
+                            }}
+                          />
+                        </label>
+                      )}
+                    </div>
                   </div>
                 </div>
               ))}

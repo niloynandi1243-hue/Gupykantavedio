@@ -33,6 +33,7 @@ export interface ExportOptions {
   postSettings: PostSettings;
   audioBuffer: AudioBuffer | null;
   speechEnvelope?: number[];
+  customImages?: Record<string, HTMLImageElement | null>;
   segmentStart?: number;
   segmentEnd?: number;
   segmentLabel?: string;
@@ -298,6 +299,7 @@ export async function exportStoryVideo(options: ExportOptions): Promise<ExportRe
     defaultCharacter,
     postSettings,
     speechEnvelope,
+    customImages: options.customImages,
   });
 
   const videoStream = canvas.captureStream(30);
@@ -530,6 +532,7 @@ export async function exportStoryVideo(options: ExportOptions): Promise<ExportRe
         defaultCharacter,
         postSettings,
         speechEnvelope,
+        customImages: options.customImages,
       });
 
       if (sfxEngine) {
@@ -560,6 +563,7 @@ export async function exportStoryVideo(options: ExportOptions): Promise<ExportRe
           defaultCharacter,
           postSettings,
           speechEnvelope,
+          customImages: options.customImages,
         });
         stopTicker?.();
         stopTicker = null;

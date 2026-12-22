@@ -96,6 +96,22 @@ const ALLOWED_EMOTIONS = new Set([
   'suspense',
   'inspire',
 ]);
+const ALLOWED_ACTIONS = new Set([
+  'none',
+  'explain',
+  'vaccinate',
+  'inspect',
+  'study',
+  'checkup',
+  'walk',
+  'cry',
+  'celebrate',
+  'think',
+  'care',
+  'call',
+  'teach',
+]);
+const ALLOWED_CO_ROLES = new Set(['explain', 'listen', 'ask']);
 
 const MAX_CHUNK_CHARS = 1800;
 const MAX_MULTI_SEGMENTS = 24;
@@ -294,15 +310,25 @@ async function startServer() {
     const systemInstruction = `You are a master Bangladeshi Bengali animated story director, science/veterinary (DVM) visual educator, and voice-acting coach.
 ${explainerMode ? 'EXPLAINER MODE IS ON: Make complex science, biology, agriculture, and veterinary medicine (DVM) topics crystal clear and easy for everyone to understand. Prefer the "vet" character (Dr. Kanto, a DVM doctor in a white lab coat), educational science scenes (vet_clinic, microscope_cell, bacteria_virus, vaccine_immune, animal_anatomy, livestock_farm, poultry_farm, dna_genetics, science_lab, diagram_board), crisp friendly teacher voice-acting, and short Bengali keyTerm callouts!' : ''}
 First create "hookText": a short, gripping 5-9 word Bengali curiosity hook question/line for the first 3 seconds of Facebook/YouTube Reels (e.g., "জানেন কি ভ্যাকসিন শরীরে কীভাবে কাজ করে?").
+Also create "quiz": a fun, simple 1-question Bengali quiz based on the story/science lesson with:
+- question: short Bengali question
+- options: array of EXACTLY 3 short Bengali choices
+- correctIndex: 0, 1, or 2
 Then for each numbered line return an item in "directions" with:
 - index: line number (0..N-1)
 - sceneId: best scene ID from: river, paddy, sunrise, night_sky, rain_sad, celebration, lanterns, road_walk, study_desk, hearts, flag, village_hut, success_door, friends, monsoon_storm, garden_flowers, mountain_peak, city_street, ocean_beach, forest_birds, classroom, train_journey, tea_stall, village_fair, campfire, clock_time, flying_birds, rainbow_meadow, vet_clinic, microscope_cell, bacteria_virus, vaccine_immune, animal_anatomy, livestock_farm, poultry_farm, dna_genetics, science_lab, diagram_board
-- characterId: rafi (young boy/student), mina (girl/woman/mother), dadu (elder/farmer/grandfather), or vet (DVM doctor/science teacher with white coat & stethoscope)
+- characterId: rafi (young boy/student), mina (girl/woman/mother), dadu (elder/farmer/grandfather), or vet (DVM doctor/science teacher with white coat & stethoscope). CRITICAL: if "speaker" is a character (not "narrator"), characterId MUST equal speaker so THAT exact character speaks and acts on screen!
 - speaker: narrator, rafi, mina, dadu, or vet
 - emotion: calm, happy, sad, regret, excited, love, suspense, or inspire
 - shot: camera framing — wide (landscapes/establishing), medium (general action/science), or closeup (emotional lines, twists, quotes)
 - sfx: best sound effect — none, rain, thunder, heartbeat, celebration, reveal, science_blip, or flashback
-- keyTerm: if the line teaches a science/veterinary/important concept, write a short 2-5 word Bengali takeaway badge (e.g., "অ্যান্টিবডি = শরীরের সৈনিক" or "ধাপ ১: প্রতিরোধ"). Empty string otherwise.
+- action: EXACT literal visual action matching what is spoken in this line — none, explain (lightbulb/explaining concept), vaccinate (giving vaccine/injection), inspect (magnifying glass/examining microscope/germs), study (reading open book/studying), checkup (medical clipboard/checking animal health), walk (walking/going), cry (sad/weeping), celebrate (cheering/winning/joy), think (asking question/wondering/problem), care (feeding/loving/caring), call (phone/message), or teach (pointer stick/pointing at board/diagram).
+- coCharacterId: auto-add a second helper/companion character when it makes the story or explanation clearer (MUST differ from characterId, or "none"): rafi, mina, dadu, vet, or none. Example: if a farmer/boy has a question or a science/health/DVM scene has no vet yet, set coCharacterId="vet" and coCharacterRole="explain"! If two characters interact, set the second character as "listen" or "ask".
+- coCharacterRole: explain, listen, or ask
+- stepLabel: optional 1-2 word Bengali flow marker if the line is part of an explanation or sequence (e.g., "ধাপ ১", "ধাপ ২", "কারণ", "ফলাফল", "সতর্কতা", "সমাধান"). Empty string otherwise.
+- keyTerm: if the line teaches a science/veterinary/important concept, write a short 2-5 word Bengali takeaway badge (e.g., "অ্যান্টিবডি = শরীরের সৈনিক" or "কোষ = জীবের একক"). Empty string otherwise.
+- compareLeftTitle / compareLeftText / compareRightTitle / compareRightText: ONLY fill these when the line contrasts two things (e.g., before vs after, without vaccine vs with vaccine, sick vs healthy); leave empty strings otherwise.
+- flowSteps: optional array of 2-4 very short Bengali words/phrases when the line explains a step-by-step chain (e.g., ["ভাইরাস প্রবেশ", "জ্বর", "পরীক্ষা", "টিকা"]). Empty array otherwise.
 - style: concise 8-16 word ENGLISH voice-acting direction describing pacing, breath, warmth, sighs, regret (আক্ষেপ), sorrow, joy, suspense whisper, or clear teacher emphasis.`;
 
     try {
@@ -319,6 +345,14 @@ Then for each numbered line return an item in "directions" with:
               type: 'object',
               properties: {
                 hookText: { type: 'string' },
+                quiz: {
+                  type: 'object',
+                  properties: {
+                    question: { type: 'string' },
+                    options: { type: 'array', items: { type: 'string' } },
+                    correctIndex: { type: 'integer' },
+                  },
+                },
                 directions: {
                   type: 'array',
                   items: {
@@ -331,7 +365,16 @@ Then for each numbered line return an item in "directions" with:
                       emotion: { type: 'string' },
                       shot: { type: 'string' },
                       sfx: { type: 'string' },
+                      action: { type: 'string' },
+                      coCharacterId: { type: 'string' },
+                      coCharacterRole: { type: 'string' },
+                      stepLabel: { type: 'string' },
                       keyTerm: { type: 'string' },
+                      compareLeftTitle: { type: 'string' },
+                      compareLeftText: { type: 'string' },
+                      compareRightTitle: { type: 'string' },
+                      compareRightText: { type: 'string' },
+                      flowSteps: { type: 'array', items: { type: 'string' } },
                       style: { type: 'string' },
                     },
                     required: [
@@ -342,6 +385,8 @@ Then for each numbered line return an item in "directions" with:
                       'emotion',
                       'shot',
                       'sfx',
+                      'action',
+                      'coCharacterId',
                       'style',
                     ],
                   },
@@ -360,6 +405,31 @@ Then for each numbered line return an item in "directions" with:
         parsed && !Array.isArray(parsed) && typeof parsed.hookText === 'string'
           ? sanitizeText(parsed.hookText).slice(0, 90)
           : '';
+      const rawQuiz =
+        parsed && !Array.isArray(parsed) && parsed.quiz && typeof parsed.quiz === 'object'
+          ? (parsed.quiz as Record<string, unknown>)
+          : null;
+      const quizOptions =
+        rawQuiz && Array.isArray(rawQuiz.options)
+          ? rawQuiz.options
+              .map((o) => (typeof o === 'string' ? sanitizeText(o).slice(0, 64) : ''))
+              .filter(Boolean)
+              .slice(0, 3)
+          : [];
+      const quiz =
+        rawQuiz && typeof rawQuiz.question === 'string' && quizOptions.length >= 2
+          ? {
+              question: sanitizeText(rawQuiz.question).slice(0, 120),
+              options: quizOptions,
+              correctIndex:
+                typeof rawQuiz.correctIndex === 'number' &&
+                rawQuiz.correctIndex >= 0 &&
+                rawQuiz.correctIndex < quizOptions.length
+                  ? Math.floor(rawQuiz.correctIndex)
+                  : 0,
+            }
+          : undefined;
+
       const arr = Array.isArray(parsed)
         ? parsed
         : parsed && Array.isArray(parsed.directions)
@@ -379,16 +449,18 @@ Then for each numbered line return an item in "directions" with:
               : explainerMode
               ? 'diagram_board'
               : 'sunrise';
-          const characterId =
+          const speaker =
+            typeof d.speaker === 'string' && ALLOWED_SPEAKERS.has(d.speaker)
+              ? d.speaker
+              : 'narrator';
+          const rawChar =
             typeof d.characterId === 'string' && ALLOWED_CHARS.has(d.characterId)
               ? d.characterId
               : explainerMode
               ? 'vet'
               : 'rafi';
-          const speaker =
-            typeof d.speaker === 'string' && ALLOWED_SPEAKERS.has(d.speaker)
-              ? d.speaker
-              : 'narrator';
+          // Strict speaker-to-character alignment when a character speaks!
+          const characterId = speaker !== 'narrator' && ALLOWED_CHARS.has(speaker) ? speaker : rawChar;
           const emotion =
             typeof d.emotion === 'string' && ALLOWED_EMOTIONS.has(d.emotion) ? d.emotion : 'calm';
           const shot =
@@ -397,15 +469,72 @@ Then for each numbered line return an item in "directions" with:
             typeof d.sfx === 'string' && ALLOWED_SFX.has(d.sfx) ? d.sfx : 'none';
           const keyTerm =
             typeof d.keyTerm === 'string' ? sanitizeText(d.keyTerm).slice(0, 56) : '';
+          const action =
+            typeof d.action === 'string' && ALLOWED_ACTIONS.has(d.action) ? d.action : 'none';
+          const rawCoChar =
+            typeof d.coCharacterId === 'string' &&
+            (d.coCharacterId === 'none' || ALLOWED_CHARS.has(d.coCharacterId))
+              ? d.coCharacterId
+              : 'none';
+          const coCharacterId = rawCoChar === characterId ? 'none' : rawCoChar;
+          const coCharacterRole =
+            typeof d.coCharacterRole === 'string' && ALLOWED_CO_ROLES.has(d.coCharacterRole)
+              ? d.coCharacterRole
+              : coCharacterId === 'vet'
+              ? 'explain'
+              : 'listen';
+          const stepLabel =
+            typeof d.stepLabel === 'string' ? sanitizeText(d.stepLabel).slice(0, 28) : '';
+          const leftText =
+            typeof d.compareLeftText === 'string' ? sanitizeText(d.compareLeftText).slice(0, 64) : '';
+          const rightText =
+            typeof d.compareRightText === 'string' ? sanitizeText(d.compareRightText).slice(0, 64) : '';
+          const compare =
+            leftText && rightText
+              ? {
+                  leftTitle:
+                    typeof d.compareLeftTitle === 'string' && d.compareLeftTitle.trim()
+                      ? sanitizeText(d.compareLeftTitle).slice(0, 28)
+                      : 'আগে / ছাড়া',
+                  leftText,
+                  rightTitle:
+                    typeof d.compareRightTitle === 'string' && d.compareRightTitle.trim()
+                      ? sanitizeText(d.compareRightTitle).slice(0, 28)
+                      : 'পরে / সমাধান',
+                  rightText,
+                }
+              : undefined;
+          const flowSteps = Array.isArray(d.flowSteps)
+            ? d.flowSteps
+                .map((s) => (typeof s === 'string' ? sanitizeText(s).slice(0, 24) : ''))
+                .filter(Boolean)
+                .slice(0, 4)
+            : [];
           const style =
             typeof d.style === 'string' && d.style.trim().length > 0
               ? sanitizeText(d.style).slice(0, 160)
               : 'Warm, expressive Bangladeshi Bengali storyteller with clear natural pauses.';
-          return { index: idx, sceneId, characterId, speaker, emotion, shot, sfx, keyTerm, style };
+          return {
+            index: idx,
+            sceneId,
+            characterId,
+            speaker,
+            emotion,
+            shot,
+            sfx,
+            action,
+            coCharacterId,
+            coCharacterRole,
+            stepLabel,
+            keyTerm,
+            compare,
+            flowSteps: flowSteps.length >= 2 ? flowSteps : undefined,
+            style,
+          };
         })
         .slice(0, lines.length);
 
-      res.json({ hookText, directions });
+      res.json({ hookText, quiz, directions });
     } catch (err) {
       const status = extractStatusCode(err);
       console.error('[Analyze error]', err instanceof Error ? err.message : String(err));
@@ -465,7 +594,7 @@ Then for each numbered line return an item in "directions" with:
             const text = typeof obj.text === 'string' ? sanitizeText(obj.text) : '';
             const style =
               typeof obj.style === 'string' && obj.style.trim()
-                ? sanitizeText(obj.style).slice(0, 160)
+                ? sanitizeText(obj.style).slice(0, 420)
                 : 'Warm, expressive Bangladeshi Bengali storytelling with natural emotion.';
             return { speaker, text, style };
           })
@@ -546,8 +675,10 @@ Then for each numbered line return an item in "directions" with:
 
       const rawStyle = typeof req.body?.style === 'string' ? req.body.style.trim() : '';
       const style =
-        rawStyle.length > 0 && rawStyle.length <= 220
+        rawStyle.length > 0 && rawStyle.length <= 420
           ? sanitizeText(rawStyle)
+          : rawStyle.length > 420
+          ? sanitizeText(rawStyle).slice(0, 420)
           : 'Warm, natural, expressive Bangladeshi Bengali storyteller speaking clearly at a gentle, engaging pace.';
 
       const result = await withRetry(() => synthesizeSingleSpeaker(text, voice, style, expressive));

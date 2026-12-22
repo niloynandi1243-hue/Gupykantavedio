@@ -1,4 +1,4 @@
-import { CharacterConfig, SceneId, SceneMeta, ThemeConfig } from '../types';
+import { ActionId, CharacterConfig, SceneId, SceneMeta, ThemeConfig } from '../types';
 import { CHARACTER_MAP } from '../data/themes';
 import {
   drawBird,
@@ -490,7 +490,8 @@ export function drawScene(
   character: CharacterConfig,
   talkAmount = 0,
   emotion?: string,
-  keyTerm?: string
+  keyTerm?: string,
+  action?: ActionId
 ) {
   const s = getScale(w, h);
   const lw = getOutlineWidth(w, h);
@@ -511,7 +512,8 @@ export function drawScene(
     flip = false,
     overrideOutfit,
     localTalk,
-    localEmo
+    localEmo,
+    localAction
   ) =>
     drawCharacter(
       c,
@@ -526,7 +528,8 @@ export function drawScene(
       flip,
       overrideOutfit,
       localTalk ?? talkAmount,
-      localEmo ?? emotion
+      localEmo ?? emotion,
+      localAction ?? action
     );
 
   ctx.save();

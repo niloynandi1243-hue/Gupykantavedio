@@ -1,4 +1,5 @@
-import { ChunkAnchor, EmotionId, LineDirection, SpeakerId } from '../types';
+import { ChunkAnchor, EmotionId, LineDirection, QuizData, SpeakerId, VoicePace } from '../types';
+import { parseScriptLine } from './storyParser';
 
 export type AiVoicePresetId =
   | 'auto'
@@ -9,7 +10,14 @@ export type AiVoicePresetId =
   | 'Fenrir'
   | 'story_sad'
   | 'story_news'
-  | 'story_kids';
+  | 'story_kids'
+  | 'dr_kanto'
+  | 'robin_thriller'
+  | 'sakib_energy'
+  | 'kobir_calm'
+  | 'sabina_teacher'
+  | 'nadia_soft'
+  | 'farhan_doc';
 
 export interface AiVoicePreset {
   id: AiVoicePresetId;
@@ -104,6 +112,75 @@ export const AI_VOICE_PRESETS: AiVoicePreset[] = [
       'Playful, cheerful, animated Bangladeshi Bengali storyteller perfect for children fables and bright cartoon adventures.',
     expressive: true,
   },
+  {
+    id: 'dr_kanto',
+    apiVoice: 'Fenrir',
+    label: 'ডাঃ কান্ত',
+    desc: 'পুরুষ · বিজ্ঞান/DVM শিক্ষক',
+    style:
+      'Confident, warm, reassuring Bangladeshi Bengali veterinary professor explaining science simply to students and farmers.',
+    expressive: true,
+  },
+  {
+    id: 'sabina_teacher',
+    apiVoice: 'Kore',
+    label: 'সাবিনা',
+    desc: 'নারী · স্পষ্ট শিক্ষিকা',
+    style:
+      'Clear, friendly, articulate Bangladeshi Bengali female teacher explaining lessons patiently step by step.',
+    expressive: true,
+  },
+  {
+    id: 'robin_thriller',
+    apiVoice: 'Fenrir',
+    label: 'রবিন',
+    desc: 'পুরুষ · রহস্য ও থ্রিলার',
+    style:
+      'Husky, suspenseful, gripping Bangladeshi Bengali thriller narrator with tense dramatic timing and low resonance.',
+    expressive: true,
+  },
+  {
+    id: 'sakib_energy',
+    apiVoice: 'Puck',
+    label: 'সাকিব',
+    desc: 'পুরুষ · উত্তেজিত ও রিলস',
+    style:
+      'High-energy, punchy, enthusiastic Bangladeshi Bengali Reels and YouTube Shorts creator voice with crisp hooks.',
+    expressive: true,
+  },
+  {
+    id: 'kobir_calm',
+    apiVoice: 'Charon',
+    label: 'কবির',
+    desc: 'পুরুষ · শান্ত ও দার্শনিক',
+    style:
+      'Calm, soothing, reflective Bangladeshi Bengali male voice ideal for life lessons, quotes, and calm motivation.',
+    expressive: true,
+  },
+  {
+    id: 'nadia_soft',
+    apiVoice: 'Zephyr',
+    label: 'নাদিয়া',
+    desc: 'নারী · কোমল ও রোমান্টিক',
+    style:
+      'Soft, melodic, deeply affectionate Bangladeshi Bengali female voice full of grace and gentle warmth.',
+    expressive: true,
+  },
+  {
+    id: 'farhan_doc',
+    apiVoice: 'Charon',
+    label: 'ফারহান',
+    desc: 'পুরুষ · ডকুমেন্টারি কণ্ঠ',
+    style:
+      'Authoritative, steady, cinematic Bangladeshi Bengali documentary narrator with crystal-clear pronunciation.',
+    expressive: false,
+  },
+];
+
+export const VOICE_PACE_OPTIONS: Array<{ id: VoicePace; label: string; style: string }> = [
+  { id: 'slow', label: 'ধীর', style: 'slow, measured pace with clear natural pauses' },
+  { id: 'normal', label: 'স্বাভাবিক', style: 'natural conversational storytelling pace' },
+  { id: 'fast', label: 'দ্রুত', style: 'lively, brisk, energetic Reels pace' },
 ];
 
 export const EMOTION_LABELS_BN: Record<EmotionId, string> = {
@@ -183,10 +260,11 @@ export async function analyzeStoryWithAI(
   lines: string[],
   signal?: AbortSignal,
   explainerMode = false
-): Promise<{ directions: LineDirection[]; hookText: string }> {
+): Promise<{ directions: LineDirection[]; hookText: string; quiz?: QuizData }> {
   const batchSize = 45;
   const allDirections: LineDirection[] = [];
   let hookText = '';
+  let quiz: QuizData | undefined;
 
   for (let offset = 0; offset < lines.length; offset += batchSize) {
     if (signal?.aborted) {
@@ -200,7 +278,12 @@ export async function analyzeStoryWithAI(
       signal,
     });
 
-    let payload: { hookText?: string; directions?: LineDirection[]; error?: string } = {};
+    let payload: {
+      hookText?: string;
+      quiz?: QuizData;
+      directions?: LineDirection[];
+      error?: string;
+    } = {};
     try {
       payload = (await response.json()) as typeof payload;
     } catch {
@@ -216,6 +299,9 @@ export async function analyzeStoryWithAI(
     if (offset === 0 && typeof payload.hookText === 'string' && payload.hookText.trim()) {
       hookText = payload.hookText.trim();
     }
+    if (offset === 0 && payload.quiz?.question && Array.isArray(payload.quiz.options)) {
+      quiz = payload.quiz;
+    }
 
     for (const d of payload.directions) {
       allDirections.push({
@@ -225,7 +311,7 @@ export async function analyzeStoryWithAI(
     }
   }
 
-  return { directions: allDirections, hookText };
+  return { directions: allDirections, hookText, quiz };
 }
 
 export interface TtsChunkPlan {
@@ -240,34 +326,51 @@ export interface TtsChunkPlan {
 }
 
 /**
- * Packs split story lines into balanced ~480-character TTS batches aligned strictly to line indices.
- * Uses double newlines between lines (or multi-speaker screenplay segments) so every single line
- * has crisp natural separation AND tailored emotional delivery!
+ * Packs split story lines into tight TTS batches so scenes NEVER drift from speech!
+ * - For stories <= 15 lines: 1 line = 1 TTS request (100% exact millisecond line sync!)
+ * - For longer stories (> 15 lines): tight batches of max 3 lines / ~220 chars.
+ * Strips inline `[...]` / `(...)` directions & speaker prefixes from spoken text and
+ * forwards them as English acting style instructions!
  */
 export function buildTtsChunkPlan(
   rawLines: string[],
   lineMeta?: Array<{ speaker?: SpeakerId; emotion?: EmotionId; style?: string }>,
-  maxChars = 480
+  maxChars = 220
 ): TtsChunkPlan[] {
+  const nonEmptyCount = rawLines.filter((l) => l.trim().length > 0).length;
+  const exactPerLine = nonEmptyCount <= 15;
+  const maxLinesPerChunk = exactPerLine ? 1 : 3;
+
   const plans: TtsChunkPlan[] = [];
   let batch: TtsChunkPlan['lines'] = [];
   let batchStart = 0;
   let batchLen = 0;
 
   for (let i = 0; i < rawLines.length; i++) {
-    const text = rawLines[i].replace(/\s+/g, ' ').trim();
-    if (!text) continue;
+    const raw = rawLines[i].replace(/\s+/g, ' ').trim();
+    if (!raw) continue;
 
-    const local = detectEmotionLocal(text);
+    const parsed = parseScriptLine(raw);
+    const spoken = parsed.spokenText.trim();
+    if (!spoken) continue;
+
+    const local = detectEmotionLocal(spoken);
     const meta = lineMeta?.[i];
+    const combinedStyle = [parsed.styleHint, meta?.style || local.style]
+      .filter(Boolean)
+      .join('. ');
+
     const item = {
-      text,
-      speaker: meta?.speaker ?? ('narrator' as SpeakerId),
-      emotion: meta?.emotion ?? local.emotion,
-      style: meta?.style || local.style,
+      text: spoken,
+      speaker: parsed.speaker ?? meta?.speaker ?? ('narrator' as SpeakerId),
+      emotion: parsed.emotion ?? meta?.emotion ?? local.emotion,
+      style: combinedStyle || local.style,
     };
 
-    if (batch.length > 0 && (batchLen + text.length + 2 > maxChars || batch.length >= 10)) {
+    if (
+      batch.length > 0 &&
+      (exactPerLine || batchLen + spoken.length + 2 > maxChars || batch.length >= maxLinesPerChunk)
+    ) {
       plans.push({
         lineStart: batchStart,
         lineEnd: i,
@@ -275,11 +378,11 @@ export function buildTtsChunkPlan(
       });
       batch = [item];
       batchStart = i;
-      batchLen = text.length;
+      batchLen = spoken.length;
     } else {
       if (batch.length === 0) batchStart = i;
       batch.push(item);
-      batchLen += text.length + (batch.length > 1 ? 2 : 0);
+      batchLen += spoken.length + (batch.length > 1 ? 2 : 0);
     }
   }
 
@@ -358,7 +461,11 @@ function resampleLinear(input: Float32Array, fromRate: number, toRate: number): 
   return out;
 }
 
-function summarizeChunkStyle(items: TtsChunkPlan['lines'], baseStyle: string): string {
+function summarizeChunkStyle(
+  items: TtsChunkPlan['lines'],
+  baseStyle: string,
+  paceStyle: string
+): string {
   const counts = new Map<EmotionId, number>();
   for (const it of items) {
     counts.set(it.emotion, (counts.get(it.emotion) ?? 0) + 1);
@@ -371,29 +478,32 @@ function summarizeChunkStyle(items: TtsChunkPlan['lines'], baseStyle: string): s
       top = emo;
     }
   }
-  const emoStyle = EMOTION_STYLE_MAP[top];
-  return `${baseStyle} Emotion focus: ${emoStyle}. Leave a clear natural breath pause at every paragraph break.`;
+  const emoStyle = items.length === 1 && items[0].style ? items[0].style : EMOTION_STYLE_MAP[top];
+  return `${baseStyle} ${paceStyle}. Delivery: ${emoStyle}`.slice(0, 400);
 }
 
 export interface GenerateAiVoiceOptions {
   lines: string[];
   lineMeta?: Array<{ speaker?: SpeakerId; emotion?: EmotionId; style?: string }>;
   voiceId: AiVoicePresetId;
+  voicePace?: VoicePace;
   signal: AbortSignal;
   onProgress: (completedChunks: number, totalChunks: number) => void;
 }
 
 /**
  * Generates expressive Bengali narration (single-voice OR multi-character auto cast!)
- * with emotion, sadness, regret, joy, and exact chunk anchors ready for video download!
+ * with emotion, sadness, regret, joy, inline script cues, and exact chunk anchors!
  */
 export async function generateStoryAiVoice(opts: GenerateAiVoiceOptions): Promise<{
   blob: Blob;
   voiceLabel: string;
   chunkAnchors: ChunkAnchor[];
 }> {
-  const { lines, lineMeta, voiceId, signal, onProgress } = opts;
-  const plans = buildTtsChunkPlan(lines, lineMeta, 480);
+  const { lines, lineMeta, voiceId, voicePace = 'normal', signal, onProgress } = opts;
+  const paceStyle =
+    VOICE_PACE_OPTIONS.find((p) => p.id === voicePace)?.style ?? VOICE_PACE_OPTIONS[1].style;
+  const plans = buildTtsChunkPlan(lines, lineMeta, 220);
   if (plans.length === 0) {
     throw new Error('ভয়েস তৈরির জন্য আগে একটি বাংলা গল্প লিখুন।');
   }
@@ -428,7 +538,7 @@ export async function generateStoryAiVoice(opts: GenerateAiVoiceOptions): Promis
             segments: plan.lines.map((l) => ({
               speaker: l.speaker,
               text: l.text,
-              style: l.style,
+              style: `${paceStyle}. ${l.style}`.slice(0, 380),
             })),
             speakerVoices: {
               narrator: 'Kore',
@@ -443,7 +553,7 @@ export async function generateStoryAiVoice(opts: GenerateAiVoiceOptions): Promis
             text: plan.lines.map((l) => l.text).join('\n\n'),
             voice: preset.apiVoice,
             expressive: Boolean(preset.expressive),
-            style: summarizeChunkStyle(plan.lines, preset.style),
+            style: summarizeChunkStyle(plan.lines, preset.style, paceStyle),
           };
 
       const response = await fetch('/api/tts', {
