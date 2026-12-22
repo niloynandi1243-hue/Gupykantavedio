@@ -1,5 +1,5 @@
 import { ChunkAnchor, EmotionId, LineDirection, QuizData, SpeakerId, VoicePace } from '../types';
-import { parseScriptLine } from './storyParser';
+import { buildStoryTimeline, parseScriptLine } from './storyParser';
 
 export type AiVoicePresetId =
   | 'auto'
@@ -253,14 +253,62 @@ function base64ToArrayBuffer(base64: string): ArrayBuffer {
 }
 
 /**
+ * Instant offline Bengali Story Director fallback (reuses all 38 scenes, 33+ actions,
+ * character & emotion detection) so static hosts like GitHub Pages never fail!
+ */
+function buildLocalStoryDirections(
+  lines: string[],
+  explainerMode: boolean
+): LineDirection[] {
+  const timeline = buildStoryTimeline(
+    lines,
+    null,
+    explainerMode ? 'vet' : 'rafi'
+  );
+  return timeline.map((line, idx) => {
+    const parsed = parseScriptLine(line.text);
+    const local = detectEmotionLocal(parsed.spokenText || line.text);
+    const speaker: SpeakerId =
+      parsed.speaker ??
+      (line.characterId === 'mina'
+        ? 'mina'
+        : line.characterId === 'dadu'
+        ? 'dadu'
+        : line.characterId === 'vet'
+        ? 'vet'
+        : line.hasDialogue
+        ? 'rafi'
+        : 'narrator');
+    return {
+      index: idx,
+      sceneId: line.sceneId,
+      characterId: line.characterId,
+      speaker,
+      emotion: parsed.emotion ?? local.emotion,
+      style: [parsed.styleHint, local.style].filter(Boolean).join('. '),
+      action: line.action,
+      coCharacterId: line.coCharacterId,
+      coCharacterRole: line.coCharacterRole,
+    };
+  });
+}
+
+/**
  * Calls server-side /api/analyze-story in batches of 45 lines to produce
- * intelligent scene, character, speaker, and emotion/regret directions for every line!
+ * intelligent scene, character, speaker, and emotion/regret directions for every line.
+ * Automatically falls back to the built-in local Bengali analyzer when running on
+ * static hosts (such as GitHub Pages) where no backend server exists.
  */
 export async function analyzeStoryWithAI(
   lines: string[],
   signal?: AbortSignal,
   explainerMode = false
-): Promise<{ directions: LineDirection[]; hookText: string; quiz?: QuizData }> {
+): Promise<{
+  directions: LineDirection[];
+  hookText: string;
+  quiz?: QuizData;
+  source: 'ai' | 'local';
+}> {
   const batchSize = 45;
   const allDirections: LineDirection[] = [];
   let hookText = '';
@@ -271,12 +319,40 @@ export async function analyzeStoryWithAI(
       throw new Error('বিশ্লেষণ বাতিল করা হয়েছে।');
     }
     const batch = lines.slice(offset, offset + batchSize);
-    const response = await fetch('/api/analyze-story', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ lines: batch, explainerMode }),
-      signal,
-    });
+    let response: Response;
+    try {
+      response = await fetch('/api/analyze-story', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ lines: batch, explainerMode }),
+        signal,
+      });
+    } catch (err) {
+      if (signal?.aborted) {
+        throw new Error('বিশ্লেষণ বাতিল করা হয়েছে।');
+      }
+      // Static host / offline fallback
+      console.warn('Story API unreachable, using local Bengali analyzer:', err);
+      return {
+        directions: buildLocalStoryDirections(lines, explainerMode),
+        hookText: '',
+        source: 'local',
+      };
+    }
+
+    const contentType = response.headers.get('content-type') || '';
+    const isStaticMissing =
+      response.status === 404 ||
+      response.status === 405 ||
+      !contentType.includes('application/json');
+
+    if (isStaticMissing) {
+      return {
+        directions: buildLocalStoryDirections(lines, explainerMode),
+        hookText: '',
+        source: 'local',
+      };
+    }
 
     let payload: {
       hookText?: string;
@@ -287,10 +363,21 @@ export async function analyzeStoryWithAI(
     try {
       payload = (await response.json()) as typeof payload;
     } catch {
-      // Non-JSON error
+      return {
+        directions: buildLocalStoryDirections(lines, explainerMode),
+        hookText: '',
+        source: 'local',
+      };
     }
 
     if (!response.ok || !Array.isArray(payload.directions)) {
+      if (offset === 0) {
+        return {
+          directions: buildLocalStoryDirections(lines, explainerMode),
+          hookText: '',
+          source: 'local',
+        };
+      }
       throw new Error(
         payload.error || 'গল্প বিশ্লেষণ করা যায়নি। অনুগ্রহ করে আবার চেষ্টা করুন।'
       );
@@ -311,7 +398,7 @@ export async function analyzeStoryWithAI(
     }
   }
 
-  return { directions: allDirections, hookText, quiz };
+  return { directions: allDirections, hookText, quiz, source: 'ai' };
 }
 
 export interface TtsChunkPlan {
@@ -515,6 +602,17 @@ async function fetchTtsWithTimeoutAndRetry(
         signal: localCtrl.signal,
       });
 
+      const contentType = response.headers.get('content-type') || '';
+      if (
+        response.status === 404 ||
+        response.status === 405 ||
+        (response.ok && !contentType.includes('application/json'))
+      ) {
+        throw new Error(
+          'এই লিংকে (যেমন GitHub Pages) ব্যাকএন্ড সার্ভার চালু নেই, তাই অটো ভয়েস তৈরি হবে না। সার্ভার ভয়েসের জন্য পাবলিশ করা অ্যাপের লিংকটি খুলুন—অথবা এখানে "ফ্রি শুনে দেখুন", MP3 আপলোড, মাইক রেকর্ড ও অফলাইন মিউজিক ব্যবহার করুন।'
+        );
+      }
+
       let payload: { audioBase64?: string; mimeType?: string; provider?: string; error?: string } = {};
       try {
         payload = (await response.json()) as typeof payload;
@@ -550,8 +648,8 @@ async function fetchTtsWithTimeoutAndRetry(
         lastErr = new Error('একটি অংশের ভয়েস তৈরি হতে বেশি সময় লেগেছে — আবার চেষ্টা করা হচ্ছে...');
       } else if (err instanceof Error) {
         lastErr = err;
-        // Stop retrying if server already returned an immediate Bengali error (like daily quota)
-        if (/দৈনিক সীমা|API কী|অনুমতির/.test(err.message)) {
+        // Stop retrying immediately on quota, auth, OR missing static-host server messages
+        if (/দৈনিক সীমা|API কী|অনুমতির|ব্যাকএন্ড সার্ভার চালু নেই/.test(err.message)) {
           throw err;
         }
       }

@@ -391,6 +391,34 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<'story' | 'voice' | 'style' | 'scenes'>('story');
   const [voiceSourceTab, setVoiceSourceTab] = useState<'ai' | 'upload' | 'mic'>('ai');
   const [showAllCues, setShowAllCues] = useState<boolean>(false);
+  const [aiDirectionSource, setAiDirectionSource] = useState<'ai' | 'local' | null>(null);
+  const [apiAvailable, setApiAvailable] = useState<boolean | null>(null);
+
+  // Quietly detect if backend server routes (/api/tts, /api/analyze-story) are present
+  useEffect(() => {
+    const ctrl = new AbortController();
+    const timer = window.setTimeout(() => ctrl.abort(), 3500);
+    fetch('/api/health', { signal: ctrl.signal })
+      .then(async (res) => {
+        const ct = res.headers.get('content-type') || '';
+        if (!res.ok || !ct.includes('application/json')) {
+          setApiAvailable(false);
+          return;
+        }
+        const data = (await res.json()) as { ok?: boolean };
+        setApiAvailable(Boolean(data?.ok));
+      })
+      .catch(() => {
+        setApiAvailable(false);
+      })
+      .finally(() => {
+        window.clearTimeout(timer);
+      });
+    return () => {
+      window.clearTimeout(timer);
+      ctrl.abort();
+    };
+  }, []);
 
   // Export state
   const [selectedSegmentId, setSelectedSegmentId] = useState<string>('full');
@@ -664,7 +692,7 @@ export default function App() {
     setErrorMsg(null);
     setIsAnalyzingStory(true);
     try {
-      const { directions, hookText, quiz } = await analyzeStoryWithAI(
+      const { directions, hookText, quiz, source } = await analyzeStoryWithAI(
         splitLines,
         undefined,
         postSettings.explainerMode
@@ -677,6 +705,7 @@ export default function App() {
       setCoCharOverrides({});
       setAiDirections(nextMap);
       setAiDirectionsSnapshot(snapshot);
+      setAiDirectionSource(source);
       const nextPatch: Partial<PostSettings> = {};
       if (hookText) {
         nextPatch.hookText = hookText;
@@ -1663,7 +1692,9 @@ export default function App() {
                         <p className="flex items-center gap-1.5 text-xs font-semibold text-emerald-800">
                           <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
                           <span>
-                            AI অনুযায়ী {toBnDigits(Object.keys(aiDirections).length)}টি দৃশ্য সাজানো হয়েছে
+                            {aiDirectionSource === 'local'
+                              ? `লোকাল বাংলা বিশ্লেষক দিয়ে ${toBnDigits(Object.keys(aiDirections).length)}টি দৃশ্য সাজানো হয়েছে`
+                              : `AI অনুযায়ী ${toBnDigits(Object.keys(aiDirections).length)}টি দৃশ্য সাজানো হয়েছে`}
                           </span>
                         </p>
                         <button
@@ -2135,9 +2166,15 @@ export default function App() {
                       </div>
                     )}
 
-                    <p className="text-[11px] leading-relaxed text-slate-500">
-                      Gemini-এর দৈনিক সীমা শেষ হলে স্বয়ংক্রিয়ভাবে ফ্রি Neural বাংলা কণ্ঠ (সীমাহীন) দিয়ে অডিও ও ভিডিও তৈরি হবে।
-                    </p>
+                    {apiAvailable === false ? (
+                      <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] leading-relaxed text-amber-900">
+                        এই লিংকে ব্যাকএন্ড সার্ভার চালু নেই (যেমন GitHub Pages), তাই অটো ভয়েস তৈরি হবে না। এখানে <strong>ফ্রি শুনে দেখুন</strong>, <strong>MP3 আপলোড</strong>, <strong>মাইক রেকর্ড</strong>, <strong>অফলাইন মিউজিক</strong> ও <strong>ভিডিও ডাউনলোড</strong> পুরোপুরি কাজ করবে। সার্ভার ভয়েসের জন্য পাবলিশ করা অ্যাপের লিংক ব্যবহার করুন।
+                      </p>
+                    ) : (
+                      <p className="text-[11px] leading-relaxed text-slate-500">
+                        Gemini-এর দৈনিক সীমা শেষ হলে স্বয়ংক্রিয়ভাবে ফ্রি Neural বাংলা কণ্ঠ (সীমাহীন) দিয়ে অডিও ও ভিডিও তৈরি হবে।
+                      </p>
+                    )}
                   </div>
                 )}
 
