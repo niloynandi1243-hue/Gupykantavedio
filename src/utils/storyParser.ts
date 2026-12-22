@@ -319,7 +319,24 @@ const CUE_RULES: Array<{
   { re: /ব্যাখ্যা|বুঝা|বোঝা|শিক্ষা|স্পষ্ট|শেখা|explain|teach|clear/i, style: 'clear, patient, friendly teacher explaining step by step', action: 'teach' },
   { re: /প্রশ্ন|কৌতূহল|জিজ্ঞাসা|ভাব|চিন্তা|question|curious|think/i, style: 'curious, thoughtful questioning tone', action: 'think' },
   { re: /টিকা|ভ্যাকসিন|ইনজেকশন|vaccin/i, style: 'calm, reassuring clinical tone', action: 'vaccinate' },
+  { re: /ওষুধ|সিরাপ|ট্যাবলেট|medicine/i, style: 'caring, reassuring tone', action: 'give_medicine' },
   { re: /পরীক্ষা|মাইক্রোস্কোপ|চেকআপ|inspect|checkup/i, style: 'focused, attentive scientist tone', action: 'inspect' },
+  { re: /জল\s*ঢাল|পানি\s*ঢাল|পানি\s*দি|water/i, style: 'gentle, nurturing tone', action: 'water_plant' },
+  { re: /গাছ\s*লাগ|চারা\s*রোপণ|চারা\s*লাগ|বপন|plant/i, style: 'hopeful, caring tone', action: 'plant_tree' },
+  { re: /রান্না|ভাত\s*রান্না|তরকারি|cook/i, style: 'warm, homely storytelling tone', action: 'cook' },
+  { re: /খাওয়|ভাত\s*খা|খাবার\s*খা|নাস্তা|eat/i, style: 'pleasant, warm everyday tone', action: 'eat' },
+  { re: /পানি\s*পান|দুধ\s*পান|চা\s*খা|drink/i, style: 'relaxed, natural tone', action: 'drink' },
+  { re: /ঘুম|শুয়ে|বিছানা|sleep/i, style: 'soft, sleepy, peaceful tone', emotion: 'calm', action: 'sleep' },
+  { re: /ঝাড়ু|পরিষ্কার|মুছ|clean|sweep/i, style: 'active, cheerful tone', action: 'clean' },
+  { re: /ধান\s*কাট|ফসল\s*কাট|মাড়াই|harvest/i, style: 'proud, energetic rural tone', action: 'harvest' },
+  { re: /দুধ\s*দোহা|দোহন|milk/i, style: 'warm rural storytelling tone', action: 'milk_cow' },
+  { re: /মাছ\s*ধর|বড়শি|জাল|fish/i, style: 'patient, relaxed riverside tone', action: 'fish' },
+  { re: /সাঁতার|swim/i, style: 'lively, energetic tone', action: 'swim' },
+  { re: /খেল|ফুটবল|ক্রিকেট|play/i, style: 'playful, excited tone', action: 'play_sport' },
+  { re: /দোয়া|প্রার্থনা|মোনাজাত|নামাজ|pray/i, style: 'humble, reverent, peaceful tone', emotion: 'calm', action: 'pray' },
+  { re: /উপহার|gift/i, style: 'joyful, warm tone', emotion: 'happy', action: 'gift' },
+  { re: /গান|গাই|সংগীত|sing/i, style: 'melodic, cheerful tone', action: 'sing' },
+  { re: /বাজার|কেনাকাটা|shop/i, style: 'lively everyday tone', action: 'shop' },
   { re: /ফোন|কল|call/i, style: 'natural conversational phone-call voice', action: 'call' },
   { re: /ধীরে|আস্তে|থাম|বিরতি|গভীর\s*শ্বাস|slow|pause|breath/i, style: 'slow, measured pace with deliberate dramatic pauses' },
   { re: /দ্রুত|তাড়াতাড়ি|চটজলদি|fast|quick/i, style: 'lively, brisk, energetic speaking pace' },
@@ -825,20 +842,41 @@ export function buildStoryTimeline(
   };
 
   const inferActionLocal = (text: string, sceneId: StoryLine['sceneId']): ActionId => {
+    if (/জল\s*ঢাল|পানি\s*ঢাল|পানি\s*দি|সেচ|গাছে\s*পানি/.test(text)) return 'water_plant';
+    if (/গাছ\s*লাগ|চারা\s*লাগ|চারা\s*রোপণ|বপন|বীজ\s*বুন/.test(text)) return 'plant_tree';
+    if (/দুধ\s*দোহা|দোহন/.test(text)) return 'milk_cow';
+    if (/গরুকে\s*খাওয়া|বাছুরকে\s*খাওয়া|মুরগিকে\s*খাওয়া|খাবার\s*দে|ঘাস\s*দে|পশুকে/.test(text)) return 'feed_animal';
+    if (/ওষুধ|সিরাপ|ট্যাবলেট|বড়ি\s*খাওয়া|চিকিৎসা\s*ওষুধ/.test(text)) return 'give_medicine';
     if (/টিকা|ভ্যাকসিন|ইনজেকশন|সুই|ইমিউন/.test(text)) return 'vaccinate';
+    if (/ধান\s*কাট|ফসল\s*কাট|কাস্তে|মাড়াই/.test(text)) return 'harvest';
+    if (/রান্না|চুলা|হাঁড়ি|তরকারি|ভাত\s*রাঁধ/.test(text)) return 'cook';
+    if (/ভাত\s*খা|খাবার\s*খা|খাচ্ছে|খাচ্ছি|নাস্তা|খেয়ে|খাই/.test(text)) return 'eat';
+    if (/পানি\s*খা|পানি\s*পান|দুধ\s*খা|দুধ\s*পান|চা\s*খা|শরবত/.test(text)) return 'drink';
+    if (/ঘুম|ঘুমা|শুয়ে|বিছানা|স্বপ্ন\s*দেখ/.test(text)) return 'sleep';
+    if (/ঝাড়ু|পরিষ্কার|মুছ|ধুয়ে/.test(text)) return 'clean';
+    if (/লিখ|খাতায়|নোট\s*কর|হিসাব\s*কর/.test(text)) return 'write';
+    if (/মাছ\s*ধর|বড়শি|জেলে/.test(text)) return 'fish';
+    if (/সাঁতার|সাঁতরা/.test(text)) return 'swim';
+    if (/ফুটবল|ক্রিকেট|বল\s*খেল|খেলছে|খেলাধুলা/.test(text)) return 'play_sport';
+    if (/দোয়া|প্রার্থনা|মোনাজাত|নামাজ|আরাধনা/.test(text)) return 'pray';
+    if (/উপহার|বক্স|গিফট/.test(text)) return 'gift';
+    if (/গাড়ি\s*চালা|সাইকেল\s*চালা|মোটরসাইকেল|রাইড|ড্রাইভ/.test(text)) return 'drive';
+    if (/হাতুড়ি|তৈরি\s*কর|মেরামত|নির্মাণ|বাড়ি\s*বানা/.test(text)) return 'build';
+    if (/গান\s*গাই|গান\s*কর|সুর|মাইক/.test(text)) return 'sing';
+    if (/বাজার|কেনাকাটা|দোকান|কিনছে|সবজি/.test(text)) return 'shop';
     if (/মাইক্রোস্কোপ|অণুবীক্ষণ|ল্যাব|পরীক্ষা|জীবাণু|ভাইরাস|ব্যাকটেরিয়া|কোষ|ডিএনএ|DNA|নমুনা|খুঁজে|দেখছে|পর্যবেক্ষণ/.test(text)) {
       return 'inspect';
     }
-    if (/স্টেথোস্কোপ|চেকআপ|চিকিৎসা|রোগ নির্ণয়|তাপমাত্রা|জ্বর|চিকিৎসক|পশু হাসপাতাল|হৃৎপিণ্ড|ওষুধ|অসুস্থ/.test(text)) {
+    if (/স্টেথোস্কোপ|চেকআপ|চিকিৎসা|রোগ নির্ণয়|তাপমাত্রা|জ্বর|চিকিৎসক|পশু হাসপাতাল|হৃৎপিণ্ড|অসুস্থ/.test(text)) {
       return 'checkup';
     }
-    if (/বই|পড়া|পড়ছে|লিখছে|নোট|খাতা|পাঠ্য|হিসাব|শিখছে/.test(text)) return 'study';
+    if (/বই|পড়া|পড়ছে|পাঠ্য|শিখছে/.test(text)) return 'study';
     if (/বোর্ড|বুঝা|বোঝা|শেখা|শিক্ষক|পয়েন্ট|ধাপ|ব্যাখ্যা|নিয়ম|জেনে রাখো|উপায়|করণীয়/.test(text)) return 'teach';
     if (/ফোন|কল|মেসেজ|ভিডিও কল|খবর|ডাক/.test(text)) return 'call';
     if (/কান্না|কাঁদ|অশ্রু|চোখের জল|দুঃখ|হতাশ|কষ্ট|ভয়|আতঙ্ক/.test(text)) return 'cry';
     if (/জয়|সফল|উল্লাস|অভিনন্দন|পুরস্কার|উৎসব|খুশি|নাচ|হাস|জিত/.test(text)) return 'celebrate';
-    if (/ভালোবাস|আদর|যত্ন|খাওয়া|দুধ|স্নেহ|মায়া|জড়িয়ে|রান্না|সেবা/.test(text)) return 'care';
-    if (/কেন|কীভাবে|কিভাবে|জানেন কি|\?|ভাবছে|চিন্তা|প্রশ্ন|সমস্যা|অবাক|ঘুম/.test(text)) return 'think';
+    if (/ভালোবাস|আদর|যত্ন|স্নেহ|মায়া|জড়িয়ে|সেবা/.test(text)) return 'care';
+    if (/কেন|কীভাবে|কিভাবে|জানেন কি|\?|ভাবছে|চিন্তা|প্রশ্ন|সমস্যা|অবাক/.test(text)) return 'think';
     if (/হাঁট|দৌড়|যাচ্ছে|যাত্রা|বেরিয়ে|এগিয়ে|ফিরে|ঘুর|ভ্রমণ/.test(text)) return 'walk';
     if (sceneId === 'vaccine_immune') return 'vaccinate';
     if (sceneId === 'microscope_cell' || sceneId === 'bacteria_virus' || sceneId === 'dna_genetics' || sceneId === 'science_lab') {

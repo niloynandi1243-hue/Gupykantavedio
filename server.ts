@@ -110,6 +110,27 @@ const ALLOWED_ACTIONS = new Set([
   'care',
   'call',
   'teach',
+  'water_plant',
+  'plant_tree',
+  'cook',
+  'eat',
+  'drink',
+  'sleep',
+  'clean',
+  'harvest',
+  'feed_animal',
+  'milk_cow',
+  'give_medicine',
+  'write',
+  'fish',
+  'swim',
+  'play_sport',
+  'pray',
+  'gift',
+  'drive',
+  'build',
+  'sing',
+  'shop',
 ]);
 const ALLOWED_CO_ROLES = new Set(['explain', 'listen', 'ask']);
 
@@ -119,7 +140,7 @@ const MAX_ANALYZE_LINES = 60;
 
 // Lightweight per-IP rate limit (allows long 20-minute stories while blocking abuse)
 const RATE_WINDOW_MS = 5 * 60 * 1000;
-const RATE_MAX_REQ = 80;
+const RATE_MAX_REQ = 200;
 const rateBuckets = new Map<string, { count: number; resetAt: number }>();
 
 function checkRateLimit(key: string): boolean {
@@ -252,6 +273,7 @@ async function synthesizeMultiSpeaker(
         speakers: speakers.map((sp) => ({
           speaker: sp.speaker,
           voice: sp.voice,
+          language: 'bn-BD',
         })),
       },
     },
@@ -322,7 +344,7 @@ Then for each numbered line return an item in "directions" with:
 - emotion: calm, happy, sad, regret, excited, love, suspense, or inspire
 - shot: camera framing — wide (landscapes/establishing), medium (general action/science), or closeup (emotional lines, twists, quotes)
 - sfx: best sound effect — none, rain, thunder, heartbeat, celebration, reveal, science_blip, or flashback
-- action: EXACT literal visual action matching what is spoken in this line — none, explain (lightbulb/explaining concept), vaccinate (giving vaccine/injection), inspect (magnifying glass/examining microscope/germs), study (reading open book/studying), checkup (medical clipboard/checking animal health), walk (walking/going), cry (sad/weeping), celebrate (cheering/winning/joy), think (asking question/wondering/problem), care (feeding/loving/caring), call (phone/message), or teach (pointer stick/pointing at board/diagram).
+- action: EXACT literal physical action matching what is spoken in this line — none, explain, vaccinate, inspect, study, checkup, walk, cry, celebrate, think, care, call, teach, water_plant (pouring water on plant), plant_tree (planting sapling), cook (cooking pot over fire), eat (eating rice/food), drink (drinking water/milk), sleep (sleeping Zzz), clean (sweeping/cleaning), harvest (cutting paddy/crops), feed_animal (feeding cow/animal), milk_cow (milking cow), give_medicine (giving syrup/medicine), write (writing notebook), fish (fishing rod), swim (swimming), play_sport (playing football/sports), pray (praying), gift (giving gift), drive (driving), build (hammering/building), sing (singing mic), or shop (market shopping).
 - coCharacterId: auto-add a second helper/companion character when it makes the story or explanation clearer (MUST differ from characterId, or "none"): rafi, mina, dadu, vet, or none. Example: if a farmer/boy has a question or a science/health/DVM scene has no vet yet, set coCharacterId="vet" and coCharacterRole="explain"! If two characters interact, set the second character as "listen" or "ask".
 - coCharacterRole: explain, listen, or ask
 - stepLabel: optional 1-2 word Bengali flow marker if the line is part of an explanation or sequence (e.g., "ধাপ ১", "ধাপ ২", "কারণ", "ফলাফল", "সতর্কতা", "সমাধান"). Empty string otherwise.

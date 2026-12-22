@@ -142,7 +142,29 @@ export type ActionId =
   | 'think'
   | 'care'
   | 'call'
-  | 'teach';
+  | 'teach'
+  // 21 Real-World Daily, Village, Farming & Home Physical Actions
+  | 'water_plant'
+  | 'plant_tree'
+  | 'cook'
+  | 'eat'
+  | 'drink'
+  | 'sleep'
+  | 'clean'
+  | 'harvest'
+  | 'feed_animal'
+  | 'milk_cow'
+  | 'give_medicine'
+  | 'write'
+  | 'fish'
+  | 'swim'
+  | 'play_sport'
+  | 'pray'
+  | 'gift'
+  | 'drive'
+  | 'build'
+  | 'sing'
+  | 'shop';
 
 export type CoCharacterRole = 'explain' | 'listen' | 'ask';
 

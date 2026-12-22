@@ -30,6 +30,7 @@ import {
   EmotionId,
   LineDirection,
   PostSettings,
+  ResolvedBgmMood,
   SceneId,
   SpeakerId,
   ThemeId,
@@ -51,6 +52,7 @@ import { SCENE_CATALOG, SCENE_META_MAP } from './canvas/scenes';
 import { ExportResult, exportStoryVideo } from './utils/videoExporter';
 import { getTimelineOffsets } from './canvas/frameRenderer';
 import { downloadSrtFile, downloadThumbnailPng } from './utils/exportExtras';
+import { mixVoiceAndBgmWavBlob, renderBgmWavBlob } from './utils/bgmEngine';
 import {
   AI_VOICE_PRESETS,
   AiVoicePresetId,
@@ -127,6 +129,27 @@ const ACTION_LABELS_BN: Record<ActionId, string> = {
   care: 'যত্ন নিচ্ছে',
   call: 'ফোনে বলছে',
   teach: 'বোর্ডে বোঝাচ্ছে',
+  water_plant: 'জল ঢালছে',
+  plant_tree: 'গাছ লাগাচ্ছে',
+  cook: 'রান্না করছে',
+  eat: 'ভাত খাচ্ছে',
+  drink: 'পানি পান করছে',
+  sleep: 'ঘুমাচ্ছে',
+  clean: 'ঝাড়ু/পরিষ্কার করছে',
+  harvest: 'ধান কাটছে',
+  feed_animal: 'পশুকে খাওয়াচ্ছে',
+  milk_cow: 'দুধ দোহাচ্ছে',
+  give_medicine: 'ওষুধ খাওয়াচ্ছে',
+  write: 'লিখছে',
+  fish: 'মাছ ধরছে',
+  swim: 'সাঁতার কাটছে',
+  play_sport: 'খেলাধুলা করছে',
+  pray: 'দোয়া করছে',
+  gift: 'উপহার দিচ্ছে',
+  drive: 'গাড়ি চালাচ্ছে',
+  build: 'নির্মাণ/মেরামত করছে',
+  sing: 'গান গাইছে',
+  shop: 'বাজার করছে',
 };
 
 const CO_ROLE_LABELS_BN: Record<CoCharacterRole, string> = {
@@ -286,6 +309,13 @@ export default function App() {
   // Preview & jump state
   const [playTrigger, setPlayTrigger] = useState(0);
   const [activeLineJump, setActiveLineJump] = useState<{ lineIndex: number; nonce: number } | null>(null);
+
+  // Visual mode (browser cartoon by default vs optional custom/AI photo)
+  const [visualMode, setVisualMode] = useState<'cartoon' | 'custom_photo'>('cartoon');
+
+  // Standalone offline BGM WAV download state
+  const [bgmDownloadDur, setBgmDownloadDur] = useState<number>(180);
+  const [isRenderingBgm, setIsRenderingBgm] = useState<boolean>(false);
 
   // Export state
   const [selectedSegmentId, setSelectedSegmentId] = useState<string>('full');
@@ -813,6 +843,64 @@ export default function App() {
     downloadSrtFile(timelineLines, storyDuration, postSettings);
   };
 
+  const triggerBlobDownload = (blob: Blob, fileName: string) => {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = fileName;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+  };
+
+  const resolveDownloadBgmMood = (): ResolvedBgmMood =>
+    postSettings.bgmMood === 'auto' ? 'peaceful' : postSettings.bgmMood;
+
+  const handleDownloadBgm = (requestedSec: number) => {
+    if (isRenderingBgm) return;
+    setErrorMsg(null);
+    setIsRenderingBgm(true);
+    const targetSec =
+      requestedSec > 0 ? requestedSec : Math.max(10, Math.round(totalDuration || 60));
+    const mood = resolveDownloadBgmMood();
+    const vol = Math.max(0.45, postSettings.bgmVolume);
+    // Defer synthesis briefly so the spinner paints smoothly before heavy loop math
+    window.setTimeout(() => {
+      try {
+        const blob = renderBgmWavBlob(mood, targetSec, vol);
+        const minsLabel = Math.max(1, Math.round(targetSec / 60));
+        triggerBlobDownload(blob, `golpo-bgm-${mood}-${minsLabel}min.wav`);
+      } catch {
+        setErrorMsg('মিউজিক তৈরি করতে সমস্যা হয়েছে। অনুগ্রহ করে আবার চেষ্টা করুন।');
+      } finally {
+        setIsRenderingBgm(false);
+      }
+    }, 30);
+  };
+
+  const handleDownloadVoiceWithBgm = () => {
+    if (!audioBuffer || isRenderingBgm) return;
+    setErrorMsg(null);
+    setIsRenderingBgm(true);
+    const mood = resolveDownloadBgmMood();
+    window.setTimeout(() => {
+      try {
+        const blob = mixVoiceAndBgmWavBlob(
+          audioBuffer,
+          mood,
+          postSettings.bgmVolume,
+          audioAnalysis?.envelope
+        );
+        triggerBlobDownload(blob, `golpo-voice-plus-bgm-${mood}.wav`);
+      } catch {
+        setErrorMsg('ভয়েস ও মিউজিক মিশিয়ে ডাউনলোড করতে সমস্যা হয়েছে।');
+      } finally {
+        setIsRenderingBgm(false);
+      }
+    }, 30);
+  };
+
   const downloadFileName = `golpo-video-${
     aspectRatio === '16:9' ? 'landscape' : 'shorts'
   }${activeSegment.id !== 'full' ? `-${activeSegment.id}` : ''}.${
@@ -864,13 +952,13 @@ export default function App() {
 
           <nav className="hidden items-center gap-6 text-sm font-medium text-slate-600 md:flex">
             <a href="#story-editor" className="transition-colors hover:text-slate-900 whitespace-nowrap shrink-0">
-              গল্প লিখুন
+              ১. গল্প
             </a>
             <a href="#post-studio" className="transition-colors hover:text-slate-900 whitespace-nowrap shrink-0">
-              মিউজিক ও পোস্ট
+              ২. মিউজিক ও পোস্ট
             </a>
             <a href="#scene-list" className="transition-colors hover:text-slate-900 whitespace-nowrap shrink-0">
-              দৃশ্য ও চরিত্র
+              ৩. দৃশ্য ও কাজ
             </a>
           </nav>
 
@@ -896,7 +984,7 @@ export default function App() {
             বাংলা গল্প পেস্ট করলেই পোস্ট-রেডি কার্টুন ভিডিও
           </h1>
           <p className="text-sm text-slate-600 sm:text-base">
-            সর্বোচ্চ ২০ মিনিট · অটো বাংলা ভয়েস, লাইন অনুযায়ী দৃশ্য ও আবহসংগীত · ভয়েসসহ ভিডিও ডাউনলোড
+            ৩৩+ বাস্তব কাজ · ৩৮টি দৃশ্য · ১৬টি কণ্ঠ · আনলিমিটেড মিউজিক ডাউনলোড · সর্বোচ্চ ২০ মিনিট
           </p>
         </section>
 
@@ -973,6 +1061,39 @@ export default function App() {
                     </button>
                   )}
                 </div>
+              </div>
+
+              {/* Optional Visual Mode Switch: Free Browser Cartoon vs Custom/AI Photo */}
+              <div className="mb-3 rounded-xl border border-slate-200 bg-slate-50/80 p-2.5">
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setVisualMode('cartoon')}
+                    className={`min-h-[38px] rounded-lg px-2.5 text-xs font-bold transition-all ${
+                      visualMode === 'cartoon'
+                        ? 'bg-slate-900 text-white shadow-sm'
+                        : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    ব্রাউজার কার্টুন (ফ্রি · ৩৩+ কাজ)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setVisualMode('custom_photo')}
+                    className={`min-h-[38px] rounded-lg px-2.5 text-xs font-bold transition-all ${
+                      visualMode === 'custom_photo'
+                        ? 'bg-teal-700 text-white shadow-sm'
+                        : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    কাস্টম / AI ছবি (অপশনাল)
+                  </button>
+                </div>
+                {visualMode === 'custom_photo' && (
+                  <p className="mt-2 px-1 text-[11px] leading-relaxed text-teal-900">
+                    নিচের <strong>৩. দৃশ্য ও কাজ</strong> তালিকায় প্রতিটি লাইনের পাশে ছবির আইকন দিয়ে নিজের বা যেকোনো AI-তৈরি ছবি বসাতে পারবেন (ব্রাউজারে ১০০% ফ্রি!)। বিল্ট-ইন সার্ভার AI ইমেজ জেনারেশন ঐচ্ছিক (পেইড API কী প্রয়োজন)।
+                  </p>
+                )}
               </div>
 
               {/* 1-tap Science / DVM Explainer Mode toggle */}
@@ -1338,23 +1459,38 @@ export default function App() {
                     </div>
                   )}
 
-                  <div className="flex flex-wrap items-center gap-4">
-                    <label
-                      htmlFor="audio-upload-input"
-                      className="cursor-pointer text-xs font-semibold underline decoration-emerald-500/60 underline-offset-4 text-emerald-800"
-                    >
-                      অন্য অডিও ফাইল দিন
-                    </label>
+                  <div className="flex flex-wrap items-center gap-2">
                     {audioUrl && (
                       <a
                         href={audioUrl}
                         download={audioFileName || 'golpo-voice.wav'}
-                        className="flex items-center gap-1 text-xs font-semibold underline decoration-emerald-500/60 underline-offset-4 text-emerald-800"
+                        className="flex min-h-[40px] items-center gap-1.5 rounded-xl bg-emerald-700 px-3.5 text-xs font-bold text-white shadow-sm transition-colors hover:bg-emerald-800 active:scale-[0.98]"
                       >
                         <Download className="h-3.5 w-3.5" />
-                        <span>শুধু ভয়েস ডাউনলোড</span>
+                        <span>ভয়েস ডাউনলোড (WAV)</span>
                       </a>
                     )}
+                    {audioBuffer && (
+                      <button
+                        type="button"
+                        onClick={handleDownloadVoiceWithBgm}
+                        disabled={isRenderingBgm}
+                        className="flex min-h-[40px] items-center gap-1.5 rounded-xl border border-emerald-400 bg-white px-3.5 text-xs font-bold text-emerald-900 shadow-sm transition-colors hover:bg-emerald-50 disabled:opacity-50"
+                      >
+                        {isRenderingBgm ? (
+                          <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Music className="h-3.5 w-3.5" />
+                        )}
+                        <span>ভয়েস + মিউজিক (WAV)</span>
+                      </button>
+                    )}
+                    <label
+                      htmlFor="audio-upload-input"
+                      className="cursor-pointer px-2 text-xs font-semibold underline decoration-emerald-500/60 underline-offset-4 text-emerald-800"
+                    >
+                      অন্য অডিও ফাইল দিন
+                    </label>
                   </div>
                 </div>
               )}
@@ -1444,6 +1580,46 @@ export default function App() {
                     </div>
                   </div>
                 )}
+
+                {/* Standalone Unlimited-Length Offline Background Music Downloader */}
+                <div className="mt-1 flex flex-col gap-2 rounded-xl border border-indigo-200 bg-indigo-50/70 p-3 sm:flex-row sm:items-center sm:justify-between">
+                  <div className="min-w-0">
+                    <p className="text-xs font-bold text-indigo-950">
+                      আলাদা ব্যাকগ্রাউন্ড মিউজিক ডাউনলোড (WAV · অফলাইন)
+                    </p>
+                    <p className="text-[11px] text-indigo-800">
+                      যেকোনো দৈর্ঘ্যের মিউজিক ব্রাউজারেই তৈরি হবে — ইন্টারনেট বা সার্ভার ছাড়াই!
+                    </p>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-2">
+                    <select
+                      aria-label="মিউজিকের দৈর্ঘ্য"
+                      value={bgmDownloadDur}
+                      onChange={(e) => setBgmDownloadDur(Number(e.target.value))}
+                      className="min-h-[38px] rounded-lg border border-indigo-200 bg-white px-2 text-xs font-bold text-slate-800 focus:outline-none"
+                    >
+                      <option value={60}>১ মিনিট</option>
+                      <option value={180}>৩ মিনিট</option>
+                      <option value={300}>৫ মিনিট</option>
+                      <option value={600}>১০ মিনিট</option>
+                      <option value={1200}>২০ মিনিট</option>
+                      <option value={0}>ভিডিওর সমান</option>
+                    </select>
+                    <button
+                      type="button"
+                      onClick={() => handleDownloadBgm(bgmDownloadDur)}
+                      disabled={isRenderingBgm}
+                      className="flex min-h-[38px] items-center gap-1.5 rounded-lg bg-indigo-700 px-3 text-xs font-bold text-white shadow-sm transition-colors hover:bg-indigo-800 disabled:opacity-50 whitespace-nowrap"
+                    >
+                      {isRenderingBgm ? (
+                        <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Download className="h-3.5 w-3.5" />
+                      )}
+                      <span>মিউজিক ডাউনলোড</span>
+                    </button>
+                  </div>
+                </div>
               </div>
 
               {/* Intro / Viral Hook / SFX / Subtitle Style / Outro / Watermark */}
@@ -2178,18 +2354,13 @@ export default function App() {
                       className="min-h-[38px] w-full rounded-xl border border-slate-200 bg-slate-50 px-2 text-xs font-semibold text-slate-800 focus:border-amber-500 focus:bg-white focus:outline-none"
                     >
                       <option value="none">কাজ: স্বাভাবিক</option>
-                      <option value="explain">কাজ: ব্যাখ্যা করছে</option>
-                      <option value="vaccinate">কাজ: টিকা দিচ্ছে</option>
-                      <option value="inspect">কাজ: পরীক্ষা করছে</option>
-                      <option value="checkup">কাজ: চেকআপ করছে</option>
-                      <option value="teach">কাজ: বোর্ডে বোঝাচ্ছে</option>
-                      <option value="study">কাজ: বই পড়ছে</option>
-                      <option value="think">কাজ: ভাবছে / প্রশ্ন</option>
-                      <option value="care">কাজ: যত্ন নিচ্ছে</option>
-                      <option value="call">কাজ: ফোনে বলছে</option>
-                      <option value="walk">কাজ: হাঁটছে</option>
-                      <option value="cry">কাজ: কাঁদছে</option>
-                      <option value="celebrate">কাজ: উৎসব করছে</option>
+                      {(Object.keys(ACTION_LABELS_BN) as ActionId[])
+                        .filter((id) => id !== 'none')
+                        .map((id) => (
+                          <option key={id} value={id}>
+                            কাজ: {ACTION_LABELS_BN[id]}
+                          </option>
+                        ))}
                     </select>
 
                     <div className="flex items-center gap-1.5">

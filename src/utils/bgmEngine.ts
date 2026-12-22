@@ -203,3 +203,219 @@ export class ProceduralBgmEngine {
     }
   }
 }
+
+function encodeMonoWavFromFloat(samples: Float32Array, sampleRate: number): Blob {
+  const bytesPerSample = 2;
+  const dataSize = samples.length * bytesPerSample;
+  const buffer = new ArrayBuffer(44 + dataSize);
+  const view = new DataView(buffer);
+
+  const writeStr = (offset: number, s: string) => {
+    for (let i = 0; i < s.length; i++) {
+      view.setUint8(offset + i, s.charCodeAt(i));
+    }
+  };
+
+  writeStr(0, 'RIFF');
+  view.setUint32(4, 36 + dataSize, true);
+  writeStr(8, 'WAVE');
+  writeStr(12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * bytesPerSample, true);
+  view.setUint16(32, bytesPerSample, true);
+  view.setUint16(34, 16, true);
+  writeStr(36, 'data');
+  view.setUint32(40, dataSize, true);
+
+  let offset = 44;
+  for (let i = 0; i < samples.length; i++, offset += 2) {
+    const s = Math.max(-1, Math.min(1, samples[i]));
+    view.setInt16(offset, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+  }
+
+  return new Blob([buffer], { type: 'audio/wav' });
+}
+
+/**
+ * Synthesizes a lush, warm, looping instrumental track directly into PCM samples
+ * (works 100% offline in the browser for ANY duration — 1 min, 5 min, 10 min, 20 min!).
+ * Uses a fast mathematical loop engine so even a 20-minute WAV renders in < 1 second
+ * without crashing mobile RAM!
+ */
+function generateLoopBuffer(mood: ResolvedBgmMood, sampleRate: number): Float32Array {
+  const scale = MOOD_SCALES[mood];
+  const pattern = MOOD_PATTERNS[mood];
+  const beatSec = MOOD_TEMPO_SEC[mood];
+  const loopBeats = pattern.length;
+  const loopSec = loopBeats * beatSec;
+  const loopLen = Math.max(1, Math.floor(loopSec * sampleRate));
+  const out = new Float32Array(loopLen);
+
+  // Subtle chord roots per 4 beats for rich harmonic motion
+  const chordOffsets = [0, 3, 4, 0];
+  const bassRootFreq = scale[0] * 0.5;
+  const fifthFreq = scale[0] * 0.75;
+
+  // 1) Warm layered pad bed (seamless integer harmonics over loopLen)
+  const padHarm1 = Math.max(1, Math.round(bassRootFreq * loopSec)) / loopSec;
+  const padHarm2 = Math.max(1, Math.round(fifthFreq * loopSec)) / loopSec;
+  const padHarm3 = Math.max(1, Math.round(scale[2] * 0.5 * loopSec)) / loopSec;
+
+  for (let i = 0; i < loopLen; i++) {
+    const t = i / sampleRate;
+    const swell = 0.78 + 0.22 * Math.sin((2 * Math.PI * t) / loopSec);
+    out[i] =
+      (Math.sin(2 * Math.PI * padHarm1 * t) * 0.14 +
+        Math.sin(2 * Math.PI * padHarm2 * t) * 0.08 +
+        Math.sin(2 * Math.PI * padHarm3 * t) * 0.05) *
+      swell;
+  }
+
+  // 2) Expressive flute/bell-like melody notes across the pattern
+  for (let step = 0; step < loopBeats; step++) {
+    const degree = pattern[step];
+    const freq = scale[degree % scale.length];
+    const startIdx = Math.floor(step * beatSec * sampleRate);
+    const noteDur = beatSec * 1.45;
+    const noteLen = Math.floor(noteDur * sampleRate);
+    const isBright = mood === 'happy';
+    const peak = mood === 'dreamy' ? 0.24 : mood === 'emotional' ? 0.22 : 0.26;
+
+    for (let k = 0; k < noteLen; k++) {
+      const idx = (startIdx + k) % loopLen;
+      const nt = k / sampleRate;
+      const attack = Math.min(1, nt / 0.045);
+      const decay = Math.exp(-nt * (isBright ? 3.2 : 2.1));
+      const env = attack * decay;
+      const vibrato = mood === 'emotional' || mood === 'dreamy' ? Math.sin(2 * Math.PI * 5.2 * nt) * 0.004 : 0;
+      const phase = 2 * Math.PI * freq * (1 + vibrato) * nt;
+      const tone = isBright
+        ? Math.sin(phase) * 0.75 + Math.sin(phase * 2) * 0.2 + Math.sin(phase * 3) * 0.05
+        : Math.sin(phase) * 0.88 + Math.sin(phase * 2) * 0.12;
+      out[idx] += tone * env * peak;
+    }
+
+    // Soft plucked bass chord note every 4 beats
+    if (step % 4 === 0) {
+      const barIdx = Math.floor(step / 4) % chordOffsets.length;
+      const bassFreq = scale[chordOffsets[barIdx] % scale.length] * 0.5;
+      const bassLen = Math.floor(beatSec * 3.6 * sampleRate);
+      for (let k = 0; k < bassLen; k++) {
+        const idx = (startIdx + k) % loopLen;
+        const nt = k / sampleRate;
+        const env = Math.min(1, nt / 0.03) * Math.exp(-nt * 1.25);
+        out[idx] += (Math.sin(2 * Math.PI * bassFreq * nt) * 0.8 + Math.sin(4 * Math.PI * bassFreq * nt) * 0.2) * env * 0.2;
+      }
+    }
+
+    // Soft shaker/pulse for happy upbeat mood
+    if (mood === 'happy' && step % 2 === 1) {
+      const percLen = Math.floor(0.05 * sampleRate);
+      for (let k = 0; k < percLen; k++) {
+        const idx = (startIdx + k) % loopLen;
+        const nt = k / sampleRate;
+        const noise = Math.sin(k * 12.9898) * 43758.5453;
+        const white = (noise - Math.floor(noise)) * 2 - 1;
+        out[idx] += white * Math.exp(-nt * 65) * 0.045;
+      }
+    }
+  }
+
+  // Soft limiter / gentle lowpass smoothing pass for silky warm sound
+  let prev = 0;
+  const alpha = mood === 'happy' ? 0.42 : mood === 'emotional' ? 0.24 : 0.32;
+  for (let i = 0; i < loopLen; i++) {
+    prev = prev + alpha * (out[i] - prev);
+    out[i] = Math.tanh(prev * 1.1);
+  }
+
+  return out;
+}
+
+/**
+ * Generates a downloadable standalone background music WAV of ANY duration (1–20 min)
+ * 100% locally in the browser in under a second!
+ */
+export function renderBgmWavBlob(
+  mood: ResolvedBgmMood,
+  durationSec: number,
+  volume = 0.8
+): Blob {
+  const safeDur = Math.max(5, Math.min(1200, durationSec));
+  // 22050Hz mono keeps a 5-min music file ~13MB and 20-min ~52MB (safe for mobile RAM!)
+  const sampleRate = 22050;
+  const totalSamples = Math.floor(safeDur * sampleRate);
+  const loop = generateLoopBuffer(mood, sampleRate);
+  const out = new Float32Array(totalSamples);
+  const gain = Math.max(0.05, Math.min(1, volume)) * 0.92;
+  const fadeInLen = Math.min(Math.floor(sampleRate * 1.5), Math.floor(totalSamples * 0.1));
+  const fadeOutLen = Math.min(Math.floor(sampleRate * 2.5), Math.floor(totalSamples * 0.15));
+
+  for (let i = 0; i < totalSamples; i++) {
+    let s = loop[i % loop.length] * gain;
+    if (i < fadeInLen) s *= i / fadeInLen;
+    else if (i > totalSamples - fadeOutLen) s *= (totalSamples - i) / fadeOutLen;
+    out[i] = s;
+  }
+
+  return encodeMonoWavFromFloat(out, sampleRate);
+}
+
+/**
+ * Mixes a decoded voice AudioBuffer with lush looping background music (with smooth
+ * automatic voice-ducking!) into a single downloadable WAV of ANY length.
+ */
+export function mixVoiceAndBgmWavBlob(
+  voiceBuffer: AudioBuffer,
+  mood: ResolvedBgmMood,
+  bgmVolume = 0.25,
+  envelope?: number[]
+): Blob {
+  const sampleRate = 22050;
+  const duration = Math.min(1200, voiceBuffer.duration);
+  const totalSamples = Math.max(1, Math.floor(duration * sampleRate));
+  const loop = generateLoopBuffer(mood, sampleRate);
+  const out = new Float32Array(totalSamples);
+
+  const channels = voiceBuffer.numberOfChannels;
+  const srcRate = voiceBuffer.sampleRate;
+  const ratio = srcRate / sampleRate;
+  const srcData: Float32Array[] = [];
+  for (let c = 0; c < channels; c++) srcData.push(voiceBuffer.getChannelData(c));
+
+  const baseBgm = Math.max(0.04, Math.min(1, bgmVolume)) * 0.45;
+  const fadeOutLen = Math.min(Math.floor(sampleRate * 1.8), Math.floor(totalSamples * 0.1));
+  let smoothDuck = 1.0;
+
+  for (let i = 0; i < totalSamples; i++) {
+    const srcPos = Math.min(voiceBuffer.length - 1, i * ratio);
+    const idx0 = Math.floor(srcPos);
+    const idx1 = Math.min(voiceBuffer.length - 1, idx0 + 1);
+    const frac = srcPos - idx0;
+
+    let v = 0;
+    for (let c = 0; c < channels; c++) {
+      const s0 = srcData[c][idx0] ?? 0;
+      const s1 = srcData[c][idx1] ?? s0;
+      v += s0 + (s1 - s0) * frac;
+    }
+    v /= channels;
+
+    const envIdx = envelope ? Math.floor((i / sampleRate) * 10) : -1;
+    const isSpeaking =
+      envelope && envIdx >= 0 && envIdx < envelope.length
+        ? (envelope[envIdx] ?? 0) > 0.12
+        : Math.abs(v) > 0.04;
+    const targetDuck = isSpeaking ? 0.32 : 1.0;
+    smoothDuck += (targetDuck - smoothDuck) * 0.0025;
+
+    let m = loop[i % loop.length] * baseBgm * smoothDuck;
+    if (i > totalSamples - fadeOutLen) m *= (totalSamples - i) / fadeOutLen;
+    out[i] = Math.tanh((v * 0.95 + m) * 1.05);
+  }
+
+  return encodeMonoWavFromFloat(out, sampleRate);
+}

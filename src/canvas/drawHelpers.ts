@@ -634,8 +634,34 @@ export function drawCharacter(
       ? 'heart'
       : act === 'explain' || act === 'teach'
       ? 'point'
-      : act === 'vaccinate' || act === 'inspect' || act === 'checkup' || act === 'call'
+      : act === 'vaccinate' ||
+        act === 'inspect' ||
+        act === 'checkup' ||
+        act === 'call' ||
+        act === 'water_plant' ||
+        act === 'plant_tree' ||
+        act === 'cook' ||
+        act === 'eat' ||
+        act === 'drink' ||
+        act === 'clean' ||
+        act === 'harvest' ||
+        act === 'feed_animal' ||
+        act === 'milk_cow' ||
+        act === 'give_medicine' ||
+        act === 'write' ||
+        act === 'fish' ||
+        act === 'gift' ||
+        act === 'drive' ||
+        act === 'build' ||
+        act === 'sing' ||
+        act === 'shop'
       ? 'hold'
+      : act === 'play_sport' || act === 'swim'
+      ? 'cheer'
+      : act === 'pray'
+      ? 'heart'
+      : act === 'sleep'
+      ? 'sad'
       : pose;
 
   const emo =
@@ -1392,6 +1418,542 @@ export function drawCharacter(
     } else if (act === 'celebrate') {
       drawStar(ctx, -size * 0.42, headCenterY - size * 0.28, size * 0.08, '#fde047', t * 3);
       drawStar(ctx, size * 0.44, headCenterY - size * 0.22, size * 0.075, '#4ade80', -t * 3);
+    } else if (act === 'water_plant') {
+      // Animated potted sapling + tilting watering can pouring sparkling water droplets!
+      const plantX = size * 0.56;
+      const potY = torsoTop + size * 0.58;
+      // Terracotta pot
+      ctx.fillStyle = '#c2410c';
+      ctx.strokeStyle = outline;
+      ctx.lineWidth = lw * 0.65;
+      ctx.beginPath();
+      ctx.moveTo(plantX - size * 0.14, potY - size * 0.14);
+      ctx.lineTo(plantX + size * 0.14, potY - size * 0.14);
+      ctx.lineTo(plantX + size * 0.1, potY + size * 0.08);
+      ctx.lineTo(plantX - size * 0.1, potY + size * 0.08);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#9a3412';
+      ctx.fillRect(plantX - size * 0.16, potY - size * 0.19, size * 0.32, size * 0.06);
+      ctx.strokeRect(plantX - size * 0.16, potY - size * 0.19, size * 0.32, size * 0.06);
+      // Growing green sprout swaying softly
+      const sway = Math.sin(t * 3.8) * size * 0.03;
+      ctx.strokeStyle = '#16a34a';
+      ctx.lineWidth = lw * 1.1;
+      ctx.beginPath();
+      ctx.moveTo(plantX, potY - size * 0.19);
+      ctx.quadraticCurveTo(plantX + sway, potY - size * 0.34, plantX + sway * 1.2, potY - size * 0.44);
+      ctx.stroke();
+      ctx.fillStyle = '#22c55e';
+      ctx.strokeStyle = outline;
+      ctx.lineWidth = lw * 0.45;
+      ctx.beginPath();
+      ctx.ellipse(plantX - size * 0.08 + sway, potY - size * 0.36, size * 0.09, size * 0.05, -0.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.ellipse(plantX + size * 0.09 + sway, potY - size * 0.39, size * 0.09, size * 0.05, 0.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      // Tilting blue watering can held above sapling
+      const tilt = 0.45 + Math.sin(t * 4) * 0.08;
+      ctx.save();
+      ctx.translate(size * 0.28, torsoTop + size * 0.06);
+      ctx.rotate(tilt);
+      ctx.fillStyle = '#0ea5e9';
+      ctx.strokeStyle = outline;
+      ctx.lineWidth = lw * 0.65;
+      ctx.beginPath();
+      ctx.roundRect(-size * 0.12, -size * 0.1, size * 0.22, size * 0.2, size * 0.04);
+      ctx.fill();
+      ctx.stroke();
+      // Spout
+      ctx.beginPath();
+      ctx.moveTo(size * 0.09, -size * 0.02);
+      ctx.lineTo(size * 0.25, -size * 0.11);
+      ctx.lineTo(size * 0.27, -size * 0.05);
+      ctx.lineTo(size * 0.1, size * 0.05);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+      // Falling animated water droplets!
+      ctx.fillStyle = '#38bdf8';
+      for (let d = 0; d < 5; d++) {
+        const dp = (t * 2.4 + d * 0.22) % 1;
+        const dx = size * 0.49 + (d % 3 - 1) * size * 0.045;
+        const dy = torsoTop + size * 0.14 + dp * size * 0.32;
+        ctx.beginPath();
+        ctx.ellipse(dx, dy, size * 0.018, size * 0.036, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else if (act === 'plant_tree') {
+      // Soil mound + young sapling + animated digging trowel!
+      const gx = size * 0.52;
+      const gy = torsoTop + size * 0.62;
+      ctx.fillStyle = '#78350f';
+      ctx.strokeStyle = outline;
+      ctx.lineWidth = lw * 0.6;
+      ctx.beginPath();
+      ctx.ellipse(gx, gy, size * 0.24, size * 0.09, 0, Math.PI, 0);
+      ctx.fill();
+      ctx.stroke();
+      // Sapling rising/bouncing gently as planted
+      const grow = 0.85 + Math.abs(Math.sin(t * 2.2)) * 0.2;
+      ctx.strokeStyle = '#92400e';
+      ctx.lineWidth = lw * 1.1;
+      ctx.beginPath();
+      ctx.moveTo(gx, gy - size * 0.04);
+      ctx.lineTo(gx, gy - size * 0.34 * grow);
+      ctx.stroke();
+      ctx.fillStyle = '#22c55e';
+      ctx.strokeStyle = outline;
+      ctx.lineWidth = lw * 0.45;
+      ctx.beginPath();
+      ctx.arc(gx, gy - size * 0.4 * grow, size * 0.12, 0, Math.PI * 2);
+      ctx.arc(gx - size * 0.09, gy - size * 0.32 * grow, size * 0.08, 0, Math.PI * 2);
+      ctx.arc(gx + size * 0.09, gy - size * 0.32 * grow, size * 0.08, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      // Animated hand shovel
+      ctx.save();
+      ctx.translate(size * 0.29, torsoTop + size * 0.36 + Math.sin(t * 5) * size * 0.04);
+      ctx.rotate(0.55 + Math.sin(t * 5) * 0.22);
+      ctx.fillStyle = '#b45309';
+      ctx.fillRect(-size * 0.025, -size * 0.16, size * 0.05, size * 0.22);
+      ctx.fillStyle = '#94a3b8';
+      ctx.strokeStyle = outline;
+      ctx.lineWidth = lw * 0.55;
+      ctx.beginPath();
+      ctx.moveTo(-size * 0.06, size * 0.05);
+      ctx.lineTo(size * 0.06, size * 0.05);
+      ctx.lineTo(0, size * 0.19);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    } else if (act === 'cook') {
+      // Stove fire + bubbling cooking pot + rising steam + stirring spoon!
+      const px = size * 0.52;
+      const py = torsoTop + size * 0.42;
+      // Flickering flame underneath
+      ctx.fillStyle = '#f97316';
+      const fh = size * (0.09 + Math.sin(t * 14) * 0.025);
+      ctx.beginPath();
+      ctx.moveTo(px - size * 0.11, py + size * 0.14);
+      ctx.quadraticCurveTo(px, py + size * 0.14 - fh * 1.4, px + size * 0.11, py + size * 0.14);
+      ctx.fill();
+      ctx.fillStyle = '#fde047';
+      ctx.beginPath();
+      ctx.arc(px, py + size * 0.11, size * 0.045, 0, Math.PI * 2);
+      ctx.fill();
+      // Cooking pot
+      ctx.fillStyle = '#475569';
+      ctx.strokeStyle = outline;
+      ctx.lineWidth = lw * 0.7;
+      ctx.beginPath();
+      ctx.roundRect(px - size * 0.17, py - size * 0.1, size * 0.34, size * 0.21, size * 0.06);
+      ctx.fill();
+      ctx.stroke();
+      // Moving stirring spoon
+      ctx.strokeStyle = '#d97706';
+      ctx.lineWidth = lw * 1.1;
+      const stirX = Math.sin(t * 5.2) * size * 0.07;
+      ctx.beginPath();
+      ctx.moveTo(px + stirX, py - size * 0.08);
+      ctx.lineTo(px - size * 0.16 + stirX * 0.5, py - size * 0.34);
+      ctx.stroke();
+      // Rising steam curls
+      ctx.strokeStyle = 'rgba(255,255,255,0.85)';
+      ctx.lineWidth = lw * 0.6;
+      for (let st = 0; st < 3; st++) {
+        const sp = (t * 1.2 + st * 0.33) % 1;
+        const sx = px + (st - 1) * size * 0.09 + Math.sin(t * 3 + st) * size * 0.02;
+        const sy = py - size * 0.14 - sp * size * 0.28;
+        ctx.globalAlpha = 1 - sp;
+        ctx.beginPath();
+        ctx.arc(sx, sy, size * 0.045, 0, Math.PI);
+        ctx.stroke();
+      }
+      ctx.globalAlpha = 1;
+    } else if (act === 'eat') {
+      // Plate of warm rice + curry with spoon moving toward mouth!
+      const px = size * 0.4;
+      const py = torsoTop + size * 0.38;
+      ctx.fillStyle = '#f8fafc';
+      ctx.strokeStyle = outline;
+      ctx.lineWidth = lw * 0.65;
+      ctx.beginPath();
+      ctx.ellipse(px, py, size * 0.21, size * 0.08, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      // Mound of white rice
+      ctx.fillStyle = '#fef9c3';
+      ctx.beginPath();
+      ctx.arc(px, py - size * 0.02, size * 0.12, Math.PI, 0);
+      ctx.fill();
+      // Moving spoon rising toward face
+      const eatP = (Math.sin(t * 4.2) + 1) * 0.5;
+      const sx = px - eatP * size * 0.22;
+      const sy = py - size * 0.08 - eatP * size * 0.32;
+      ctx.strokeStyle = '#94a3b8';
+      ctx.lineWidth = lw * 0.8;
+      ctx.beginPath();
+      ctx.moveTo(sx, sy);
+      ctx.lineTo(sx + size * 0.16, sy + size * 0.08);
+      ctx.stroke();
+      ctx.fillStyle = '#cbd5e1';
+      ctx.beginPath();
+      ctx.ellipse(sx, sy, size * 0.048, size * 0.028, -0.3, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (act === 'drink') {
+      // Clear water/milk glass tilting upward near mouth
+      const sip = (Math.sin(t * 3.4) + 1) * 0.5;
+      ctx.save();
+      ctx.translate(size * (0.36 - sip * 0.16), torsoTop + size * (0.14 - sip * 0.18));
+      ctx.rotate(-sip * 0.55);
+      ctx.fillStyle = '#e0f2fe';
+      ctx.strokeStyle = outline;
+      ctx.lineWidth = lw * 0.65;
+      ctx.beginPath();
+      ctx.roundRect(-size * 0.07, -size * 0.11, size * 0.14, size * 0.2, size * 0.02);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#38bdf8';
+      ctx.fillRect(-size * 0.055, -size * 0.02, size * 0.11, size * 0.1);
+      ctx.restore();
+    } else if (act === 'sleep') {
+      // Floating animated "Z z z" + cute crescent glow
+      ctx.fillStyle = '#60a5fa';
+      ctx.font = `900 ${Math.round(size * 0.22)}px sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      for (let z = 0; z < 3; z++) {
+        const zp = (t * 0.9 + z * 0.34) % 1;
+        ctx.globalAlpha = 1 - zp * 0.85;
+        ctx.fillText(
+          z === 0 ? 'Z' : 'z',
+          size * (0.28 + zp * 0.22),
+          headCenterY - size * (0.3 + zp * 0.35)
+        );
+      }
+      ctx.globalAlpha = 1;
+    } else if (act === 'clean') {
+      // Animated sweeping broom brushing dust puffs!
+      const swing = Math.sin(t * 6.5) * 0.22;
+      ctx.save();
+      ctx.translate(size * 0.38, torsoTop + size * 0.12);
+      ctx.rotate(0.28 + swing);
+      ctx.strokeStyle = '#92400e';
+      ctx.lineWidth = lw * 1.1;
+      ctx.beginPath();
+      ctx.moveTo(0, -size * 0.28);
+      ctx.lineTo(0, size * 0.32);
+      ctx.stroke();
+      // Broom bristles
+      ctx.fillStyle = '#eab308';
+      ctx.strokeStyle = outline;
+      ctx.lineWidth = lw * 0.6;
+      ctx.beginPath();
+      ctx.moveTo(-size * 0.06, size * 0.26);
+      ctx.lineTo(size * 0.06, size * 0.26);
+      ctx.lineTo(size * 0.16, size * 0.5);
+      ctx.lineTo(-size * 0.16, size * 0.5);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+      // Sparkles & little dust puff
+      drawStar(ctx, size * 0.56, torsoTop + size * 0.54, size * 0.055, '#fde047', t * 3);
+    } else if (act === 'harvest') {
+      // Golden paddy sheaf + swinging curved sickle!
+      const px = size * 0.52;
+      const py = torsoTop + size * 0.38;
+      ctx.strokeStyle = '#ca8a04';
+      ctx.lineWidth = lw * 0.9;
+      for (let i = -2; i <= 2; i++) {
+        ctx.beginPath();
+        ctx.moveTo(px + i * size * 0.025, py + size * 0.22);
+        ctx.quadraticCurveTo(px + i * size * 0.07, py - size * 0.06, px + i * size * 0.11, py - size * 0.14);
+        ctx.stroke();
+      }
+      ctx.fillStyle = '#facc15';
+      for (let i = -2; i <= 2; i++) {
+        ctx.beginPath();
+        ctx.ellipse(px + i * size * 0.11, py - size * 0.15, size * 0.032, size * 0.06, i * 0.2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      // Curved silver sickle swinging
+      ctx.save();
+      ctx.translate(size * 0.3, torsoTop + size * 0.32);
+      ctx.rotate(-0.3 + Math.sin(t * 5.2) * 0.35);
+      ctx.strokeStyle = '#94a3b8';
+      ctx.lineWidth = lw * 1.15;
+      ctx.beginPath();
+      ctx.arc(size * 0.1, 0, size * 0.13, Math.PI * 0.9, Math.PI * 1.95);
+      ctx.stroke();
+      ctx.fillStyle = '#78350f';
+      ctx.fillRect(-size * 0.07, -size * 0.02, size * 0.09, size * 0.05);
+      ctx.restore();
+    } else if (act === 'feed_animal') {
+      // Offered bowl of golden grain/grass + cute cow/calf head bobbing happily!
+      const bx = size * 0.48;
+      const by = torsoTop + size * 0.38;
+      ctx.fillStyle = '#a16207';
+      ctx.strokeStyle = outline;
+      ctx.lineWidth = lw * 0.65;
+      ctx.beginPath();
+      ctx.arc(bx, by, size * 0.13, 0, Math.PI);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#4ade80';
+      ctx.beginPath();
+      ctx.ellipse(bx, by - size * 0.01, size * 0.11, size * 0.045, 0, 0, Math.PI * 2);
+      ctx.fill();
+      // Cute happy calf snout peeking from side
+      const nod = Math.sin(t * 4.5) * size * 0.035;
+      ctx.fillStyle = '#f8fafc';
+      ctx.strokeStyle = outline;
+      ctx.beginPath();
+      ctx.ellipse(bx + size * 0.25, by - size * 0.05 + nod, size * 0.14, size * 0.11, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#fda4af';
+      ctx.beginPath();
+      ctx.ellipse(bx + size * 0.2, by + nod, size * 0.075, size * 0.05, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#0f172a';
+      ctx.beginPath();
+      ctx.arc(bx + size * 0.25, by - size * 0.08 + nod, size * 0.02, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (act === 'milk_cow') {
+      // Steel milk bucket filling with white frothy milk droplets!
+      const bx = size * 0.48;
+      const by = torsoTop + size * 0.46;
+      ctx.fillStyle = '#cbd5e1';
+      ctx.strokeStyle = outline;
+      ctx.lineWidth = lw * 0.7;
+      ctx.beginPath();
+      ctx.moveTo(bx - size * 0.15, by - size * 0.1);
+      ctx.lineTo(bx + size * 0.15, by - size * 0.1);
+      ctx.lineTo(bx + size * 0.11, by + size * 0.16);
+      ctx.lineTo(bx - size * 0.11, by + size * 0.16);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      // White frothy milk top
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.ellipse(bx, by - size * 0.09, size * 0.135, size * 0.04, 0, 0, Math.PI * 2);
+      ctx.fill();
+      // Falling milk drops
+      for (let d = 0; d < 3; d++) {
+        const dp = (t * 3 + d * 0.33) % 1;
+        ctx.beginPath();
+        ctx.arc(bx + (d - 1) * size * 0.04, by - size * 0.28 + dp * size * 0.2, size * 0.024, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else if (act === 'give_medicine') {
+      // Medicine bottle + spoon with healing green cross
+      ctx.translate(size * 0.44, torsoTop + size * 0.2 + propPulse * size * 0.025);
+      ctx.fillStyle = '#f59e0b';
+      ctx.strokeStyle = outline;
+      ctx.lineWidth = lw * 0.65;
+      ctx.beginPath();
+      ctx.roundRect(-size * 0.09, -size * 0.1, size * 0.18, size * 0.28, size * 0.04);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#0f172a';
+      ctx.fillRect(-size * 0.06, -size * 0.16, size * 0.12, size * 0.07);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(-size * 0.065, -size * 0.02, size * 0.13, size * 0.13);
+      ctx.fillStyle = '#16a34a';
+      ctx.fillRect(-size * 0.015, size * 0.0, size * 0.03, size * 0.09);
+      ctx.fillRect(-size * 0.045, size * 0.03, size * 0.09, size * 0.03);
+    } else if (act === 'write') {
+      // Open notebook + moving pen scribbling
+      const nx = size * 0.38;
+      const ny = torsoTop + size * 0.34;
+      ctx.fillStyle = '#fef9c3';
+      ctx.strokeStyle = outline;
+      ctx.lineWidth = lw * 0.65;
+      ctx.beginPath();
+      ctx.roundRect(nx - size * 0.18, ny - size * 0.12, size * 0.36, size * 0.25, size * 0.03);
+      ctx.fill();
+      ctx.stroke();
+      ctx.strokeStyle = '#64748b';
+      ctx.lineWidth = lw * 0.4;
+      for (let i = 0; i < 3; i++) {
+        ctx.beginPath();
+        ctx.moveTo(nx - size * 0.12, ny - size * 0.05 + i * size * 0.06);
+        ctx.lineTo(nx + size * 0.12, ny - size * 0.05 + i * size * 0.06);
+        ctx.stroke();
+      }
+      ctx.save();
+      ctx.translate(nx + Math.sin(t * 7.5) * size * 0.08, ny - size * 0.04);
+      ctx.rotate(-0.65);
+      ctx.fillStyle = '#2563eb';
+      ctx.fillRect(-size * 0.02, -size * 0.18, size * 0.04, size * 0.22);
+      ctx.restore();
+    } else if (act === 'fish') {
+      // Curved fishing rod over sparkling water ripple
+      ctx.strokeStyle = '#78350f';
+      ctx.lineWidth = lw * 0.9;
+      ctx.beginPath();
+      ctx.moveTo(size * 0.28, torsoTop + size * 0.26);
+      ctx.quadraticCurveTo(size * 0.56, torsoTop - size * 0.18, size * 0.82, torsoTop + size * 0.04);
+      ctx.stroke();
+      ctx.strokeStyle = '#e2e8f0';
+      ctx.lineWidth = lw * 0.4;
+      const swayX = Math.sin(t * 3) * size * 0.03;
+      ctx.beginPath();
+      ctx.moveTo(size * 0.82, torsoTop + size * 0.04);
+      ctx.lineTo(size * 0.82 + swayX, torsoTop + size * 0.54);
+      ctx.stroke();
+      ctx.strokeStyle = '#38bdf8';
+      ctx.lineWidth = lw * 0.65;
+      ctx.beginPath();
+      ctx.ellipse(size * 0.82 + swayX, torsoTop + size * 0.56, size * (0.08 + Math.abs(Math.sin(t * 3)) * 0.06), size * 0.028, 0, 0, Math.PI * 2);
+      ctx.stroke();
+    } else if (act === 'swim') {
+      // Animated blue splashing water wave arcs across lower body!
+      ctx.fillStyle = 'rgba(14, 165, 233, 0.72)';
+      ctx.beginPath();
+      ctx.moveTo(-size * 0.55, torsoTop + size * 0.45);
+      for (let i = -5; i <= 5; i++) {
+        ctx.lineTo(i * size * 0.11, torsoTop + size * (0.42 + Math.sin(t * 6 + i) * 0.04));
+      }
+      ctx.lineTo(size * 0.55, torsoTop + size * 0.68);
+      ctx.lineTo(-size * 0.55, torsoTop + size * 0.68);
+      ctx.closePath();
+      ctx.fill();
+    } else if (act === 'play_sport') {
+      // Bouncing animated football beside character
+      const bounce = Math.abs(Math.sin(t * 6.5));
+      const bx = size * 0.52;
+      const by = torsoTop + size * 0.55 - bounce * size * 0.45;
+      ctx.fillStyle = '#ffffff';
+      ctx.strokeStyle = outline;
+      ctx.lineWidth = lw * 0.7;
+      ctx.beginPath();
+      ctx.arc(bx, by, size * 0.125, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#0f172a';
+      ctx.beginPath();
+      ctx.arc(bx, by, size * 0.045, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (act === 'pray') {
+      // Soft golden halo rays behind head
+      ctx.strokeStyle = 'rgba(253, 224, 71, 0.78)';
+      ctx.lineWidth = lw * 0.8;
+      for (let r = 0; r < 6; r++) {
+        const ang = -Math.PI + 0.3 + (r * (Math.PI - 0.6)) / 5;
+        ctx.beginPath();
+        ctx.moveTo(Math.cos(ang) * size * 0.36, headCenterY + Math.sin(ang) * size * 0.36);
+        ctx.lineTo(Math.cos(ang) * size * (0.5 + Math.sin(t * 3 + r) * 0.04), headCenterY + Math.sin(ang) * size * (0.5 + Math.sin(t * 3 + r) * 0.04));
+        ctx.stroke();
+      }
+    } else if (act === 'gift') {
+      // Colorful wrapped gift box with yellow bow ribbon
+      const gx = size * 0.42;
+      const gy = torsoTop + size * 0.32 + propPulse * size * 0.03;
+      ctx.fillStyle = '#e11d48';
+      ctx.strokeStyle = outline;
+      ctx.lineWidth = lw * 0.65;
+      ctx.beginPath();
+      ctx.roundRect(gx - size * 0.14, gy - size * 0.12, size * 0.28, size * 0.24, size * 0.03);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#facc15';
+      ctx.fillRect(gx - size * 0.025, gy - size * 0.12, size * 0.05, size * 0.24);
+      ctx.fillRect(gx - size * 0.14, gy - size * 0.025, size * 0.28, size * 0.05);
+      drawStar(ctx, gx + size * 0.18, gy - size * 0.16, size * 0.05, '#fef08a', t * 3);
+    } else if (act === 'drive') {
+      // Spinning steering wheel
+      ctx.save();
+      ctx.translate(size * 0.38, torsoTop + size * 0.28);
+      ctx.rotate(Math.sin(t * 3.5) * 0.28);
+      ctx.strokeStyle = '#0f172a';
+      ctx.lineWidth = lw * 1.4;
+      ctx.beginPath();
+      ctx.arc(0, 0, size * 0.15, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.lineWidth = lw * 0.9;
+      ctx.beginPath();
+      ctx.moveTo(-size * 0.14, 0);
+      ctx.lineTo(size * 0.14, 0);
+      ctx.moveTo(0, 0);
+      ctx.lineTo(0, size * 0.14);
+      ctx.stroke();
+      ctx.restore();
+    } else if (act === 'build') {
+      // Swinging hammer + impact sparks
+      ctx.save();
+      ctx.translate(size * 0.42, torsoTop + size * 0.24);
+      ctx.rotate(-0.4 + Math.sin(t * 9) * 0.45);
+      ctx.fillStyle = '#92400e';
+      ctx.fillRect(-size * 0.025, -size * 0.22, size * 0.05, size * 0.28);
+      ctx.fillStyle = '#64748b';
+      ctx.strokeStyle = outline;
+      ctx.lineWidth = lw * 0.6;
+      ctx.fillRect(-size * 0.09, -size * 0.28, size * 0.18, size * 0.09);
+      ctx.strokeRect(-size * 0.09, -size * 0.28, size * 0.18, size * 0.09);
+      ctx.restore();
+      if (Math.sin(t * 9) > 0.65) {
+        drawStar(ctx, size * 0.54, torsoTop + size * 0.06, size * 0.07, '#fde047', t * 5);
+      }
+    } else if (act === 'sing') {
+      // Microphone + floating music notes ♪ ♫
+      ctx.translate(size * 0.34, torsoTop + size * 0.12);
+      ctx.rotate(-0.25);
+      ctx.fillStyle = '#0f172a';
+      ctx.fillRect(-size * 0.025, 0, size * 0.05, size * 0.2);
+      ctx.fillStyle = '#94a3b8';
+      ctx.strokeStyle = outline;
+      ctx.lineWidth = lw * 0.55;
+      ctx.beginPath();
+      ctx.arc(0, -size * 0.03, size * 0.068, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#ec4899';
+      ctx.font = `900 ${Math.round(size * 0.2)}px sans-serif`;
+      const np = (t * 1.4) % 1;
+      ctx.globalAlpha = 1 - np * 0.7;
+      ctx.fillText('♪', size * (0.14 + np * 0.12), -size * (0.16 + np * 0.26));
+      ctx.fillStyle = '#8b5cf6';
+      ctx.fillText('♫', -size * (0.12 + np * 0.08), -size * (0.24 + np * 0.2));
+      ctx.globalAlpha = 1;
+    } else if (act === 'shop') {
+      // Woven market basket filled with veggies
+      const bx = size * 0.44;
+      const by = torsoTop + size * 0.38;
+      ctx.strokeStyle = '#92400e';
+      ctx.lineWidth = lw * 0.85;
+      ctx.beginPath();
+      ctx.arc(bx, by - size * 0.06, size * 0.12, Math.PI, 0);
+      ctx.stroke();
+      ctx.fillStyle = '#d97706';
+      ctx.strokeStyle = outline;
+      ctx.lineWidth = lw * 0.65;
+      ctx.beginPath();
+      ctx.moveTo(bx - size * 0.15, by - size * 0.06);
+      ctx.lineTo(bx + size * 0.15, by - size * 0.06);
+      ctx.lineTo(bx + size * 0.11, by + size * 0.12);
+      ctx.lineTo(bx - size * 0.11, by + size * 0.12);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#22c55e';
+      ctx.beginPath();
+      ctx.arc(bx - size * 0.05, by - size * 0.08, size * 0.05, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#ef4444';
+      ctx.beginPath();
+      ctx.arc(bx + size * 0.05, by - size * 0.08, size * 0.05, 0, Math.PI * 2);
+      ctx.fill();
     }
 
     ctx.restore();

@@ -326,20 +326,21 @@ export interface TtsChunkPlan {
 }
 
 /**
- * Packs split story lines into tight TTS batches so scenes NEVER drift from speech!
- * - For stories <= 15 lines: 1 line = 1 TTS request (100% exact millisecond line sync!)
- * - For longer stories (> 15 lines): tight batches of max 3 lines / ~220 chars.
- * Strips inline `[...]` / `(...)` directions & speaker prefixes from spoken text and
- * forwards them as English acting style instructions!
+ * Adaptive TTS chunk planner:
+ * - Short (<= 12 lines): 1 line = 1 TTS call (100% exact millisecond line sync!)
+ * - Medium (13–24 lines): max 3 lines / ~320 chars per call
+ * - Long (> 24 lines, 3–20 min!): max 6 lines / ~650 chars per call (3x faster, fewer 429s!)
  */
 export function buildTtsChunkPlan(
   rawLines: string[],
   lineMeta?: Array<{ speaker?: SpeakerId; emotion?: EmotionId; style?: string }>,
-  maxChars = 220
+  maxChars?: number
 ): TtsChunkPlan[] {
   const nonEmptyCount = rawLines.filter((l) => l.trim().length > 0).length;
-  const exactPerLine = nonEmptyCount <= 15;
-  const maxLinesPerChunk = exactPerLine ? 1 : 3;
+  const exactPerLine = nonEmptyCount <= 12;
+  const isLongStory = nonEmptyCount > 24;
+  const effectiveMaxChars = maxChars ?? (exactPerLine ? 1 : isLongStory ? 650 : 320);
+  const maxLinesPerChunk = exactPerLine ? 1 : isLongStory ? 6 : 3;
 
   const plans: TtsChunkPlan[] = [];
   let batch: TtsChunkPlan['lines'] = [];
@@ -369,7 +370,9 @@ export function buildTtsChunkPlan(
 
     if (
       batch.length > 0 &&
-      (exactPerLine || batchLen + spoken.length + 2 > maxChars || batch.length >= maxLinesPerChunk)
+      (exactPerLine ||
+        batchLen + spoken.length + 2 > effectiveMaxChars ||
+        batch.length >= maxLinesPerChunk)
     ) {
       plans.push({
         lineStart: batchStart,
@@ -491,9 +494,75 @@ export interface GenerateAiVoiceOptions {
   onProgress: (completedChunks: number, totalChunks: number) => void;
 }
 
+// In-memory resume cache so failed long voice runs reuse already-completed chunks instantaneously!
+const ttsChunkCache = new Map<string, { pcm: Float32Array; sampleRate: number }>();
+
+async function fetchTtsWithTimeoutAndRetry(
+  bodyPayload: Record<string, unknown>,
+  outerSignal: AbortSignal,
+  timeoutMs = 45000
+): Promise<{ audioBase64: string; mimeType?: string }> {
+  let lastErr: Error = new Error('বাংলা AI ভয়েস তৈরি করা যায়নি।');
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (outerSignal.aborted) {
+      throw new Error('ভয়েস তৈরি বাতিল করা হয়েছে।');
+    }
+    const localCtrl = new AbortController();
+    const timer = window.setTimeout(() => localCtrl.abort(), timeoutMs);
+    const onOuterAbort = () => localCtrl.abort();
+    outerSignal.addEventListener('abort', onOuterAbort, { once: true });
+
+    try {
+      const response = await fetch('/api/tts', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(bodyPayload),
+        signal: localCtrl.signal,
+      });
+
+      let payload: { audioBase64?: string; mimeType?: string; error?: string } = {};
+      try {
+        payload = (await response.json()) as typeof payload;
+      } catch {
+        // Non-JSON upstream error
+      }
+
+      if (response.ok && payload.audioBase64) {
+        return { audioBase64: payload.audioBase64, mimeType: payload.mimeType };
+      }
+
+      lastErr = new Error(
+        payload.error || 'বাংলা AI ভয়েস তৈরি করা যায়নি। অনুগ্রহ করে আবার চেষ্টা করুন।'
+      );
+      // Do not retry on client auth/config errors
+      if (response.status === 400 || response.status === 403 || response.status === 503) {
+        throw lastErr;
+      }
+    } catch (err) {
+      if (outerSignal.aborted) {
+        throw new Error('ভয়েস তৈরি বাতিল করা হয়েছে।');
+      }
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        lastErr = new Error('একটি অংশের ভয়েস তৈরি হতে বেশি সময় লেগেছে — আবার চেষ্টা করা হচ্ছে...');
+      } else if (err instanceof Error) {
+        lastErr = err;
+      }
+    } finally {
+      window.clearTimeout(timer);
+      outerSignal.removeEventListener('abort', onOuterAbort);
+    }
+
+    if (attempt < 2) {
+      await new Promise((r) => window.setTimeout(r, 900 * (attempt + 1)));
+    }
+  }
+  throw lastErr;
+}
+
 /**
  * Generates expressive Bengali narration (single-voice OR multi-character auto cast!)
- * with emotion, sadness, regret, joy, inline script cues, and exact chunk anchors!
+ * with adaptive batching, 2x parallel execution for long stories, timeout/retry,
+ * resume caching (never loses finished chunks!), and compact 22.05kHz WAV output!
  */
 export async function generateStoryAiVoice(opts: GenerateAiVoiceOptions): Promise<{
   blob: Blob;
@@ -503,7 +572,7 @@ export async function generateStoryAiVoice(opts: GenerateAiVoiceOptions): Promis
   const { lines, lineMeta, voiceId, voicePace = 'normal', signal, onProgress } = opts;
   const paceStyle =
     VOICE_PACE_OPTIONS.find((p) => p.id === voicePace)?.style ?? VOICE_PACE_OPTIONS[1].style;
-  const plans = buildTtsChunkPlan(lines, lineMeta, 220);
+  const plans = buildTtsChunkPlan(lines, lineMeta);
   if (plans.length === 0) {
     throw new Error('ভয়েস তৈরির জন্য আগে একটি বাংলা গল্প লিখুন।');
   }
@@ -518,21 +587,33 @@ export async function generateStoryAiVoice(opts: GenerateAiVoiceOptions): Promis
   }
 
   const ctx = new AudioCtx();
-  const decodedSegments: Float32Array[] = [];
-  let targetSampleRate = 24000;
+  const decodedSegments: Array<Float32Array | null> = new Array(plans.length).fill(null);
+  // Compact 22050Hz keeps even 10–20 min WAVs mobile-safe (~26MB per 10 min)
+  const targetSampleRate = 22050;
+  let completedCount = 0;
 
   try {
     onProgress(0, plans.length);
 
-    for (let i = 0; i < plans.length; i++) {
+    const processChunk = async (i: number) => {
       if (signal.aborted) {
         throw new Error('ভয়েস তৈরি বাতিল করা হয়েছে।');
       }
-
       const plan = plans[i];
       const useMulti = Boolean(preset.isAutoCast);
+      const cacheKey = `${preset.id}|${voicePace}|${plan.lines
+        .map((l) => `${l.speaker}:${l.emotion}:${l.text}`)
+        .join('||')}`;
 
-      const bodyPayload = useMulti
+      const cached = ttsChunkCache.get(cacheKey);
+      if (cached) {
+        decodedSegments[i] = resampleLinear(cached.pcm, cached.sampleRate, targetSampleRate);
+        completedCount++;
+        onProgress(completedCount, plans.length);
+        return;
+      }
+
+      const bodyPayload: Record<string, unknown> = useMulti
         ? {
             mode: 'multi',
             segments: plan.lines.map((l) => ({
@@ -556,54 +637,56 @@ export async function generateStoryAiVoice(opts: GenerateAiVoiceOptions): Promis
             style: summarizeChunkStyle(plan.lines, preset.style, paceStyle),
           };
 
-      const response = await fetch('/api/tts', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(bodyPayload),
-        signal,
-      });
-
-      let payload: { audioBase64?: string; mimeType?: string; error?: string } = {};
-      try {
-        payload = (await response.json()) as typeof payload;
-      } catch {
-        // Non-JSON upstream error
-      }
-
-      if (!response.ok || !payload.audioBase64) {
-        throw new Error(
-          payload.error || 'বাংলা AI ভয়েস তৈরি করা যায়নি। অনুগ্রহ করে আবার চেষ্টা করুন।'
-        );
-      }
-
+      const payload = await fetchTtsWithTimeoutAndRetry(bodyPayload, signal, 45000);
       const wavBytes = base64ToArrayBuffer(payload.audioBase64);
       const decoded = await ctx.decodeAudioData(wavBytes.slice(0));
-      if (i === 0) targetSampleRate = decoded.sampleRate;
-
       const mono = mixDownToMono(decoded);
-      decodedSegments.push(resampleLinear(mono, decoded.sampleRate, targetSampleRate));
-      onProgress(i + 1, plans.length);
-    }
+      const compact = resampleLinear(mono, decoded.sampleRate, targetSampleRate);
+
+      // Keep bounded cache (last 80 chunks) for safe instant resume without leaking RAM
+      if (ttsChunkCache.size > 80) {
+        const firstKey = ttsChunkCache.keys().next().value;
+        if (firstKey) ttsChunkCache.delete(firstKey);
+      }
+      ttsChunkCache.set(cacheKey, { pcm: compact, sampleRate: targetSampleRate });
+
+      decodedSegments[i] = compact;
+      completedCount++;
+      onProgress(completedCount, plans.length);
+    };
+
+    // Use 2x concurrency for multi-chunk runs so 3+ min stories finish ~2x faster!
+    const concurrency = plans.length > 3 ? 2 : 1;
+    let nextIdx = 0;
+    const workers = Array.from({ length: concurrency }, async () => {
+      while (nextIdx < plans.length) {
+        const idx = nextIdx++;
+        await processChunk(idx);
+      }
+    });
+    await Promise.all(workers);
+
+    const finalSegments = decodedSegments.map((s) => s ?? new Float32Array(0));
 
     // Dramatic breath gaps: slightly longer pause before suspense/regret emotional beats
     const gapSampleCounts = plans.slice(0, -1).map((p, idx) => {
       const nextFirstEmo = plans[idx + 1]?.lines[0]?.emotion ?? p.lines[0]?.emotion;
-      const sec = nextFirstEmo === 'suspense' || nextFirstEmo === 'regret' || nextFirstEmo === 'sad' ? 0.65 : 0.36;
+      const sec = nextFirstEmo === 'suspense' || nextFirstEmo === 'regret' || nextFirstEmo === 'sad' ? 0.62 : 0.34;
       return Math.floor(targetSampleRate * sec);
     });
     const totalLength =
-      decodedSegments.reduce((sum, seg) => sum + seg.length, 0) +
+      finalSegments.reduce((sum, seg) => sum + seg.length, 0) +
       gapSampleCounts.reduce((sum, g) => sum + g, 0);
 
     const merged = new Float32Array(totalLength);
     const chunkAnchors: ChunkAnchor[] = [];
     let cursor = 0;
 
-    for (let i = 0; i < decodedSegments.length; i++) {
-      const seg = decodedSegments[i];
+    for (let i = 0; i < finalSegments.length; i++) {
+      const seg = finalSegments[i];
       merged.set(seg, cursor);
       cursor += seg.length;
-      const isLast = i === decodedSegments.length - 1;
+      const isLast = i === finalSegments.length - 1;
       const thisGap = isLast ? 0 : gapSampleCounts[i];
       const endSec = (cursor + thisGap * 0.5) / targetSampleRate;
 
