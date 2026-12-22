@@ -1,13 +1,20 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowLeft,
+  ArrowRight,
+  Check,
   CheckCircle2,
+  ChevronDown,
   Download,
   FileText,
   Film,
   Image as ImageIcon,
+  Layers,
+  Mic,
   MonitorPlay,
   Music,
+  Palette,
   Play,
   RefreshCw,
   Share2,
@@ -16,7 +23,6 @@ import {
   Trash2,
   Upload,
   Volume2,
-  VolumeX,
   X,
 } from 'lucide-react';
 import {
@@ -380,6 +386,11 @@ export default function App() {
 
   // Mobile-safe persistent standalone download card (never revokes Blob URL after 4s)
   const [savedDownload, setSavedDownload] = useState<SavedDownload | null>(null);
+
+  // Clean workspace navigation state
+  const [activeTab, setActiveTab] = useState<'story' | 'voice' | 'style' | 'scenes'>('story');
+  const [voiceSourceTab, setVoiceSourceTab] = useState<'ai' | 'upload' | 'mic'>('ai');
+  const [showAllCues, setShowAllCues] = useState<boolean>(false);
 
   // Export state
   const [selectedSegmentId, setSelectedSegmentId] = useState<string>('full');
@@ -1213,360 +1224,721 @@ export default function App() {
     }
   };
 
+  const navTabs: Array<{ id: 'story' | 'voice' | 'style' | 'scenes'; label: string }> = [
+    { id: 'story', label: 'গল্প' },
+    { id: 'voice', label: 'কণ্ঠস্বর' },
+    { id: 'style', label: 'সাজসজ্জা' },
+    { id: 'scenes', label: 'দৃশ্য তালিকা' },
+  ];
+
   return (
-    <div
-      className="min-h-screen text-slate-900 transition-colors duration-300"
-      style={{ backgroundColor: activeTheme.uiBg }}
-    >
-      {/* Compact Sticky Top Bar */}
-      <header className="sticky top-0 z-30 border-b border-slate-200/80 bg-white/90 backdrop-blur-md">
-        <div className="mx-auto flex h-14 max-w-6xl items-center justify-between gap-4 px-4 sm:px-6">
+    <div className="min-h-screen bg-[#f6f7f9] text-slate-900">
+      {/* Clean 3-Zone Top Bar */}
+      <header className="sticky top-0 z-30 border-b border-slate-200 bg-white">
+        <div className="mx-auto flex h-14 max-w-[1360px] items-center justify-between gap-8 px-4 sm:px-6">
           <a
             href="#top"
-            className="text-lg font-extrabold tracking-tight whitespace-nowrap shrink-0 sm:text-xl"
-            style={{ color: activeTheme.uiPrimary }}
+            onClick={(e) => {
+              e.preventDefault();
+              setActiveTab('story');
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
+            className="text-[17px] font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0"
           >
             গল্প থেকে ভিডিও
           </a>
 
-          <nav className="hidden items-center gap-6 text-sm font-medium text-slate-600 md:flex">
-            <a href="#story-editor" className="transition-colors hover:text-slate-900 whitespace-nowrap shrink-0">
-              ১. গল্প
-            </a>
-            <a href="#post-studio" className="transition-colors hover:text-slate-900 whitespace-nowrap shrink-0">
-              ২. মিউজিক ও পোস্ট
-            </a>
-            <a href="#scene-list" className="transition-colors hover:text-slate-900 whitespace-nowrap shrink-0">
-              ৩. দৃশ্য ও কাজ
-            </a>
+          <nav className="hidden items-center gap-7 md:flex" aria-label="মূল মেনু">
+            {navTabs.map((tab) => {
+              const isActive = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setActiveTab(tab.id)}
+                  className={`relative flex h-14 items-center text-sm font-medium transition-colors whitespace-nowrap shrink-0 ${
+                    isActive ? 'text-slate-900' : 'text-slate-500 hover:text-slate-900'
+                  }`}
+                >
+                  <span>{tab.label}</span>
+                  {isActive && (
+                    <span
+                      className="absolute inset-x-0 bottom-0 h-[2px] rounded-t"
+                      style={{ backgroundColor: activeTheme.uiPrimary }}
+                    />
+                  )}
+                </button>
+              );
+            })}
           </nav>
 
           <button
             type="button"
-            onClick={handlePreviewClick}
-            disabled={isExporting}
-            className="flex min-h-[40px] items-center gap-1.5 rounded-xl px-4 text-sm font-semibold text-white shadow-sm transition-transform active:scale-95 disabled:opacity-50 whitespace-nowrap shrink-0"
-            style={{ backgroundColor: activeTheme.uiPrimary }}
+            onClick={handleExportClick}
+            disabled={timelineLines.length === 0 || isExporting}
+            className="flex min-h-[38px] items-center gap-1.5 rounded-lg bg-slate-900 px-4 text-xs font-semibold text-white transition-colors hover:bg-slate-800 active:scale-[0.99] disabled:opacity-45 sm:text-sm whitespace-nowrap shrink-0"
           >
-            <Play className="h-4 w-4 fill-current" />
-            <span>প্রিভিউ</span>
+            <Film className="h-4 w-4 shrink-0" />
+            <span>ভিডিও তৈরি করুন</span>
           </button>
         </div>
       </header>
 
-      <main id="top" className="mx-auto max-w-6xl px-4 pb-16 pt-5 sm:px-6 sm:pt-7">
-        <section className="mb-6 flex flex-col gap-1.5">
+      <main id="top" className="mx-auto max-w-[1360px] px-4 pb-16 pt-5 sm:px-6 sm:pt-6">
+        {/* Quiet Workspace Header Row */}
+        <div className="mb-5 flex flex-col gap-1 sm:flex-row sm:items-baseline sm:justify-between">
           <h1
-            className="text-2xl font-extrabold leading-tight text-slate-900 sm:text-3xl"
+            className="text-xl font-bold tracking-tight text-slate-900 sm:text-2xl"
             style={{ textWrap: 'balance' }}
           >
-            বাংলা গল্প পেস্ট করলেই পোস্ট-রেডি কার্টুন ভিডিও
+            {postSettings.title.trim() || 'নতুন বাংলা গল্প ভিডিও'}
           </h1>
-          <p className="text-sm text-slate-600 sm:text-base">
-            ৩৩+ বাস্তব কাজ · ৩৮টি দৃশ্য · ১৬টি কণ্ঠ · আনলিমিটেড মিউজিক ডাউনলোড · সর্বোচ্চ ২০ মিনিট
-          </p>
-        </section>
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-500 tabular-nums sm:text-[13px]">
+            <span>{toBnDigits(timelineLines.length)}টি দৃশ্য</span>
+            <span aria-hidden="true">·</span>
+            <span className={isOverMaxDuration ? 'font-semibold text-rose-600' : ''}>
+              {formatBnTime(totalDuration)} / ২০:০০
+            </span>
+            <span aria-hidden="true">·</span>
+            <span>{audioFileName ? 'অডিও যুক্ত' : 'অডিও বাকি'}</span>
+            <span aria-hidden="true">·</span>
+            <span>{aspectRatio === '16:9' ? '১৬:৯ YouTube' : '৯:১৬ Reels'}</span>
+          </div>
+        </div>
 
+        {/* Clean Error Banner */}
         {errorMsg && (
           <div
             role="alert"
-            className="mb-5 flex items-start justify-between gap-3 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm font-medium text-rose-800"
+            className="mb-5 flex items-start justify-between gap-3 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800"
           >
             <div className="flex items-start gap-2.5">
-              <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-rose-600" />
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
               <span>{errorMsg}</span>
             </div>
             <button
               type="button"
               onClick={() => setErrorMsg(null)}
               aria-label="বার্তা বন্ধ করুন"
-              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-rose-700 hover:bg-rose-100"
+              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-rose-700 hover:bg-rose-100"
             >
               <X className="h-4 w-4" />
             </button>
           </div>
         )}
 
-        <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 lg:items-start">
-          {/* LEFT COLUMN */}
-          <div className="flex flex-col gap-5 lg:col-span-6">
-            {/* Step 1: Story Textarea */}
-            <section
-              id="story-editor"
-              className="rounded-2xl border border-slate-200/90 bg-white p-4 shadow-sm sm:p-5"
-            >
-              <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-                <h2 className="text-base font-bold text-slate-900 sm:text-lg">
-                  ১. আপনার গল্প লিখুন বা পেস্ট করুন
-                </h2>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={handleLoadSample}
-                    className="min-h-[36px] rounded-lg px-2.5 text-xs font-semibold transition-colors hover:bg-slate-100 whitespace-nowrap"
-                    style={{ color: activeTheme.uiPrimary }}
-                  >
-                    নমুনা গল্প
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setStoryText(SAMPLE_DVM_STORY);
-                      setCharacterId('vet');
-                      updatePostSettings({
-                        explainerMode: true,
-                        title: 'ভ্যাকসিন কীভাবে কাজ করে?',
-                        hookText: 'জানেন কি ভ্যাকসিন শরীরে কীভাবে লড়ে?',
-                        subtitleStyle: 'viral_pop',
-                      });
-                      setSceneOverrides({});
-                      setCharacterOverrides({});
-                      setAiDirections({});
-                      setAiDirectionsSnapshot(null);
-                      setErrorMsg(null);
-                    }}
-                    className="min-h-[36px] rounded-lg bg-teal-50 px-2.5 text-xs font-bold text-teal-800 transition-colors hover:bg-teal-100 whitespace-nowrap"
-                  >
-                    বিজ্ঞান / DVM নমুনা
-                  </button>
-                  {storyText && (
-                    <button
-                      type="button"
-                      onClick={handleClearStory}
-                      className="flex min-h-[36px] items-center gap-1 rounded-lg px-2.5 text-xs font-medium text-slate-500 transition-colors hover:bg-slate-100 hover:text-rose-600 whitespace-nowrap"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                      <span>মুছুন</span>
-                    </button>
-                  )}
-                </div>
+        {/* Global Mobile-Safe Ready Download Bar (visible from ANY tab!) */}
+        {savedDownload && (
+          <div
+            ref={savedDownloadCardRef}
+            className="mb-5 flex flex-col gap-3 rounded-xl border border-emerald-200 bg-emerald-50/80 p-4"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <p className="flex items-center gap-1.5 text-sm font-semibold text-emerald-950">
+                  <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-700" />
+                  <span>ফোনে সেভ করার জন্য প্রস্তুত</span>
+                </p>
+                <p className="mt-0.5 truncate text-xs text-emerald-800 tabular-nums">
+                  {savedDownload.label} · {formatFileSizeBn(savedDownload.sizeBytes)}
+                </p>
               </div>
+              <button
+                type="button"
+                onClick={handleDismissSavedDownload}
+                aria-label="বন্ধ করুন"
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-emerald-800 hover:bg-emerald-100"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
 
-              {/* Optional Visual Mode Switch: Free Browser Cartoon vs Custom/AI Photo */}
-              <div className="mb-3 rounded-xl border border-slate-200 bg-slate-50/80 p-2.5">
-                <div className="grid grid-cols-2 gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => setVisualMode('cartoon')}
-                    className={`min-h-[38px] rounded-lg px-2.5 text-xs font-bold transition-all ${
-                      visualMode === 'cartoon'
-                        ? 'bg-slate-900 text-white shadow-sm'
-                        : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-100'
-                    }`}
-                  >
-                    ব্রাউজার কার্টুন (ফ্রি · ৩৩+ কাজ)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setVisualMode('custom_photo')}
-                    className={`min-h-[38px] rounded-lg px-2.5 text-xs font-bold transition-all ${
-                      visualMode === 'custom_photo'
-                        ? 'bg-teal-700 text-white shadow-sm'
-                        : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-100'
-                    }`}
-                  >
-                    নিজের ছবি আপলোড (ফ্রি)
-                  </button>
-                </div>
-                {visualMode === 'custom_photo' && (
-                  <div className="mt-2 flex flex-wrap items-center justify-between gap-2 px-1">
-                    <p className="text-[11px] leading-relaxed text-teal-900">
-                      প্রতিটি লাইনের পাশে ছবির আইকন দিয়ে নিজের বা যেকোনো তৈরি ছবি বসাতে পারবেন (১০০% ফ্রি)। বিল্ট-ইন সার্ভার AI ইমেজ জেনারেশন চালু করতে পেইড API কী লাগে।
-                    </p>
-                    <a
-                      href="#scene-list"
-                      className="shrink-0 rounded-lg bg-teal-700 px-2.5 py-1.5 text-[11px] font-bold text-white hover:bg-teal-800"
-                    >
-                      নিচে ছবি বসান ↓
-                    </a>
-                  </div>
-                )}
-              </div>
-
-              {/* 1-tap Science / DVM Explainer Mode toggle */}
-              <label className="mb-3 flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-teal-200 bg-teal-50/75 px-3 py-2.5">
-                <div>
-                  <p className="text-xs font-bold text-teal-950">
-                    বিজ্ঞান / DVM সহজ ব্যাখ্যা মোড (GAU)
-                  </p>
-                  <p className="text-[11px] text-teal-800">
-                    ডাঃ কান্ত, কোষ/ভ্যাকসিন/অ্যানাটমি দৃশ্য ও মূল পয়েন্ট ব্যাজ অটো চালু হবে
-                  </p>
-                </div>
-                <input
-                  type="checkbox"
-                  checked={postSettings.explainerMode}
-                  onChange={(e) => {
-                    const on = e.target.checked;
-                    updatePostSettings({ explainerMode: on });
-                    if (on) setCharacterId('vet');
-                  }}
-                  className="h-5 w-5 rounded accent-teal-600"
-                />
-              </label>
-
-              <textarea
-                ref={storyTextareaRef}
-                value={storyText}
-                onChange={(e) => handleStoryChange(e.target.value)}
-                rows={7}
-                placeholder="উদাহরণ: রাফি (কান্নাভেজা কণ্ঠে): আমি আর পারছি না... অথবা [ধীরে ও স্পষ্ট] ভ্যাকসিন শরীরে রোগপ্রতিরোধ তৈরি করে।"
-                className="w-full resize-y rounded-xl border border-slate-300 bg-slate-50/70 p-3.5 text-base leading-relaxed text-slate-900 placeholder:text-slate-400 focus:border-amber-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-amber-200"
+            {savedDownload.isAudio && (
+              <audio
+                controls
+                preload="metadata"
+                src={savedDownload.url}
+                className="h-10 w-full rounded-lg"
               />
+            )}
 
-              {/* 1-tap inline acting-direction & speaker helper chips */}
-              <div className="mt-2.5 flex flex-wrap gap-1.5">
-                {[
-                  '(হেসে)',
-                  '(কান্নাভেজা কণ্ঠে)',
-                  '(ফিসফিস করে)',
-                  '(রাগান্বিত হয়ে)',
-                  '(অবাক হয়ে)',
-                  '(আক্ষেপ করে)',
-                  '[ধীরে ও স্পষ্ট]',
-                  '[ব্যাখ্যা করে]',
-                  '[বিরতি]',
-                ].map((chip) => (
-                  <button
-                    key={chip}
-                    type="button"
-                    onClick={() => {
-                      const el = storyTextareaRef.current;
-                      const start = el?.selectionStart ?? storyText.length;
-                      const end = el?.selectionEnd ?? storyText.length;
-                      const prefix = start > 0 && !/[\s\n]/.test(storyText[start - 1]) ? ' ' : '';
-                      const suffix = end < storyText.length && !/[\s\n]/.test(storyText[end]) ? ' ' : ' ';
-                      const next =
-                        storyText.slice(0, start) + prefix + chip + suffix + storyText.slice(end);
-                      handleStoryChange(next);
-                      requestAnimationFrame(() => {
-                        if (el) {
-                          const pos = start + prefix.length + chip.length + suffix.length;
-                          el.focus();
-                          el.setSelectionRange(pos, pos);
-                        }
-                      });
-                    }}
-                    className="rounded-lg border border-indigo-200 bg-indigo-50/80 px-2 py-1 text-[11px] font-bold text-indigo-800 transition-colors hover:bg-indigo-100 active:scale-[0.97]"
-                  >
-                    + {chip}
-                  </button>
-                ))}
-              </div>
-              <p className="mt-1.5 text-[11px] text-slate-500">
-                টিপস: <span className="font-semibold text-slate-700">রাফি (কান্নাভেজা কণ্ঠে): আমি আর পারছি না...</span> — ব্র্যাকেটের নির্দেশনা কণ্ঠে পড়া হবে না, অভিনয় ও আবেগে রূপ নেবে!
-              </p>
+            <div className="flex flex-wrap items-center gap-2">
+              <a
+                href={savedDownload.url}
+                download={savedDownload.fileName}
+                className="flex min-h-[42px] items-center justify-center gap-1.5 rounded-lg bg-emerald-700 px-4 text-xs font-semibold text-white transition-colors hover:bg-emerald-800 active:scale-[0.99] sm:text-sm"
+              >
+                <Download className="h-4 w-4 shrink-0" />
+                <span>ফোনে ডাউনলোড করুন</span>
+              </a>
+              {isWebShareFilesSupported(
+                savedDownload.fileName,
+                savedDownload.mimeType,
+                savedDownload.blob
+              ) && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    handleShareFile(
+                      savedDownload.blob,
+                      savedDownload.fileName,
+                      savedDownload.label,
+                      savedDownload.mimeType
+                    )
+                  }
+                  className="flex min-h-[42px] items-center justify-center gap-1.5 rounded-lg border border-emerald-400 bg-white px-4 text-xs font-semibold text-emerald-900 transition-colors hover:bg-emerald-50 active:scale-[0.99] sm:text-sm"
+                >
+                  <Share2 className="h-4 w-4 shrink-0" />
+                  <span>শেয়ার / ফোনে সেভ</span>
+                </button>
+              )}
+              <span className="text-[11px] text-emerald-900">
+                ডাউনলোড না হলে শেয়ার / ফোনে সেভ অথবা প্লেয়ারের (⋮) থেকে Download দিন।
+              </span>
+            </div>
+          </div>
+        )}
 
-              <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 tabular-nums">
-                <span className={isOverMaxDuration ? 'font-bold text-rose-600' : ''}>
-                  {toBnDigits(timelineLines.length)}টি দৃশ্য · মোট সময়{' '}
-                  {formatBnTime(totalDuration)} / ২০:০০
-                </span>
-                <span>{toBnDigits(storyText.length)} অক্ষর</span>
-              </div>
+        {/* Hidden Audio File Input (always available across tabs) */}
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept="audio/*,.mp3,.wav,.m4a,.ogg"
+          onChange={handleAudioUpload}
+          className="hidden"
+          id="audio-upload-input"
+        />
+
+        {/* Balanced 2-Column Creator Studio */}
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 lg:items-start">
+          {/* LEFT: Clean Tabbed Workspace Panel */}
+          <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white lg:col-span-6">
+            {/* Segmented Step Bar */}
+            <div
+              role="tablist"
+              aria-label="স্টুডিও ধাপ"
+              className="no-scrollbar flex items-center gap-1 overflow-x-auto border-b border-slate-200 bg-slate-50/70 px-2.5 py-2"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === 'story'}
+                onClick={() => setActiveTab('story')}
+                className={`flex min-h-[38px] flex-1 items-center justify-center gap-1.5 rounded-lg px-3 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 sm:text-[13px] ${
+                  activeTab === 'story'
+                    ? 'bg-white text-slate-900 shadow-xs ring-1 ring-slate-200/80'
+                    : 'text-slate-600 hover:bg-white/60 hover:text-slate-900'
+                }`}
+              >
+                <FileText className="h-3.5 w-3.5 shrink-0" />
+                <span>গল্প</span>
+              </button>
 
               <button
                 type="button"
-                onClick={handleAnalyzeStory}
-                disabled={splitLines.length === 0 || isAnalyzingStory || isGeneratingVoice || isExporting}
-                className="mt-3 flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border-2 px-3 text-xs font-bold transition-all hover:bg-slate-50 active:scale-[0.98] disabled:opacity-50 sm:text-sm"
-                style={{
-                  borderColor: `${activeTheme.uiPrimary}66`,
-                  color: activeTheme.uiPrimary,
-                  backgroundColor: `${activeTheme.uiAccentSoft}`,
-                }}
+                role="tab"
+                aria-selected={activeTab === 'voice'}
+                onClick={() => setActiveTab('voice')}
+                className={`flex min-h-[38px] flex-1 items-center justify-center gap-1.5 rounded-lg px-3 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 sm:text-[13px] ${
+                  activeTab === 'voice'
+                    ? 'bg-white text-slate-900 shadow-xs ring-1 ring-slate-200/80'
+                    : 'text-slate-600 hover:bg-white/60 hover:text-slate-900'
+                }`}
               >
-                {isAnalyzingStory ? (
-                  <>
-                    <RefreshCw className="h-4 w-4 animate-spin" />
-                    <span>গল্প বুঝে দৃশ্য, চরিত্র ও আবেগ সাজানো হচ্ছে...</span>
-                  </>
-                ) : (
-                  <>
-                    <Sparkles className="h-4 w-4 shrink-0" />
-                    <span>গল্প বুঝে অটো দৃশ্য, চরিত্র ও আবেগ সাজাও</span>
-                  </>
-                )}
+                <Volume2 className="h-3.5 w-3.5 shrink-0" />
+                <span>কণ্ঠস্বর</span>
+                {audioFileName && <Check className="h-3.5 w-3.5 shrink-0 text-emerald-600" />}
               </button>
-              {aiDirectionsSnapshot === storyText.trim() && Object.keys(aiDirections).length > 0 && (
-                <div className="mt-2.5 rounded-xl border border-emerald-200 bg-emerald-50/80 p-2.5">
-                  <p className="flex items-center justify-center gap-1 text-[11px] font-bold text-emerald-800">
-                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
-                    <span>
-                      AI অনুযায়ী {toBnDigits(Object.keys(aiDirections).length)}টি লাইনের দৃশ্য, চরিত্র ও কাজ সাজানো হয়েছে! (ক্লিক করে দেখুন)
-                    </span>
-                  </p>
-                  <div className="mt-2 flex flex-wrap justify-center gap-1.5">
-                    {timelineLines.slice(0, 6).map((line, i) => {
-                      const charName = CHARACTER_MAP[line.characterId]?.name ?? line.characterId;
-                      const sceneName = SCENE_META_MAP[line.sceneId]?.name ?? line.sceneId;
-                      const actLabel = line.action && line.action !== 'none' ? ACTION_LABELS_BN[line.action] : '';
-                      return (
-                        <button
-                          key={line.overrideKey}
-                          type="button"
-                          onClick={() => {
-                            setActiveLineJump({ lineIndex: i, nonce: Date.now(), autoPlay: true });
-                            previewSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-                          }}
-                          className="rounded-lg border border-emerald-300 bg-white px-2 py-1 text-[10.5px] font-semibold text-slate-800 transition-colors hover:bg-emerald-100"
-                        >
-                          {toBnDigits(i + 1)}. {charName} · {sceneName}
-                          {actLabel ? ` · ${actLabel}` : ''}
-                        </button>
-                      );
-                    })}
+
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === 'style'}
+                onClick={() => setActiveTab('style')}
+                className={`flex min-h-[38px] flex-1 items-center justify-center gap-1.5 rounded-lg px-3 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 sm:text-[13px] ${
+                  activeTab === 'style'
+                    ? 'bg-white text-slate-900 shadow-xs ring-1 ring-slate-200/80'
+                    : 'text-slate-600 hover:bg-white/60 hover:text-slate-900'
+                }`}
+              >
+                <Palette className="h-3.5 w-3.5 shrink-0" />
+                <span>সাজসজ্জা</span>
+              </button>
+
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === 'scenes'}
+                onClick={() => setActiveTab('scenes')}
+                className={`flex min-h-[38px] flex-1 items-center justify-center gap-1.5 rounded-lg px-3 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 tabular-nums sm:text-[13px] ${
+                  activeTab === 'scenes'
+                    ? 'bg-white text-slate-900 shadow-xs ring-1 ring-slate-200/80'
+                    : 'text-slate-600 hover:bg-white/60 hover:text-slate-900'
+                }`}
+              >
+                <Layers className="h-3.5 w-3.5 shrink-0" />
+                <span>দৃশ্য ({toBnDigits(timelineLines.length)})</span>
+              </button>
+            </div>
+
+            {/* ============ TAB 1: STORY SCRIPT ============ */}
+            {activeTab === 'story' && (
+              <div id="story-editor" className="flex flex-col gap-5 p-4 sm:p-6">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label
+                    htmlFor="story-script-textarea"
+                    className="text-sm font-semibold text-slate-900"
+                  >
+                    গল্পের স্ক্রিপ্ট
+                  </label>
+                  <div className="flex items-center gap-3 text-xs font-medium">
+                    <button
+                      type="button"
+                      onClick={handleLoadSample}
+                      className="text-slate-600 underline-offset-4 transition-colors hover:text-slate-900 hover:underline whitespace-nowrap"
+                    >
+                      নমুনা গল্প
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setStoryText(SAMPLE_DVM_STORY);
+                        setCharacterId('vet');
+                        updatePostSettings({
+                          explainerMode: true,
+                          title: 'ভ্যাকসিন কীভাবে কাজ করে?',
+                          hookText: 'জানেন কি ভ্যাকসিন শরীরে কীভাবে লড়ে?',
+                          subtitleStyle: 'viral_pop',
+                        });
+                        setSceneOverrides({});
+                        setCharacterOverrides({});
+                        setAiDirections({});
+                        setAiDirectionsSnapshot(null);
+                        setErrorMsg(null);
+                      }}
+                      className="text-slate-600 underline-offset-4 transition-colors hover:text-slate-900 hover:underline whitespace-nowrap"
+                    >
+                      বিজ্ঞান নমুনা
+                    </button>
+                    {storyText && (
+                      <button
+                        type="button"
+                        onClick={handleClearStory}
+                        className="flex items-center gap-1 text-slate-400 transition-colors hover:text-rose-600 whitespace-nowrap"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        <span>মুছুন</span>
+                      </button>
+                    )}
                   </div>
                 </div>
-              )}
-            </section>
 
-            {/* Step 2: Auto Bengali AI Voice, MP3 Upload OR In-App Mic Recorder */}
-            <section className="rounded-2xl border border-slate-200/90 bg-white p-4 shadow-sm sm:p-5">
-              <div className="mb-3 flex items-center justify-between gap-2">
-                <h2 className="text-base font-bold text-slate-900 sm:text-lg">
-                  ২. কণ্ঠস্বর (অটো বাংলা AI ভয়েস / MP3 / রেকর্ড)
-                </h2>
-              </div>
+                <div className="flex flex-col gap-2">
+                  <textarea
+                    id="story-script-textarea"
+                    ref={storyTextareaRef}
+                    value={storyText}
+                    onChange={(e) => handleStoryChange(e.target.value)}
+                    rows={8}
+                    placeholder="আপনার বাংলা গল্প লিখুন বা পেস্ট করুন। উদাহরণ: রাফি (কান্নাভেজা কণ্ঠে): আমি আর পারছি না..."
+                    className="w-full resize-y rounded-xl border border-slate-200 bg-slate-50/60 p-4 text-[15px] leading-relaxed text-slate-900 placeholder:text-slate-400 focus:border-slate-400 focus:bg-white focus:outline-none"
+                  />
 
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept="audio/*,.mp3,.wav,.m4a,.ogg"
-                onChange={handleAudioUpload}
-                className="hidden"
-                id="audio-upload-input"
-              />
-
-              {!audioFileName ? (
-                <div className="flex flex-col gap-3">
-                  {/* 1-click AI Bengali Voice Generator (baked into downloaded MP4/WebM!) */}
-                  <div
-                    className="flex flex-col gap-3 rounded-xl border-2 p-3.5"
-                    style={{
-                      borderColor: `${activeTheme.uiPrimary}55`,
-                      backgroundColor: activeTheme.uiAccentSoft,
-                    }}
-                  >
-                    <div className="flex items-start gap-2.5">
-                      <Sparkles
-                        className="mt-0.5 h-5 w-5 shrink-0"
-                        style={{ color: activeTheme.uiPrimary }}
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
+                    <span className="tabular-nums">
+                      {toBnDigits(storyText.length)} অক্ষর · {toBnDigits(timelineLines.length)}টি লাইন
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setShowAllCues((v) => !v)}
+                      className="flex items-center gap-1 font-medium text-slate-700 hover:text-slate-900"
+                    >
+                      <span>অভিনয় নির্দেশনা</span>
+                      <ChevronDown
+                        className={`h-3.5 w-3.5 transition-transform ${
+                          showAllCues ? 'rotate-180' : ''
+                        }`}
                       />
-                      <div>
-                        <p className="text-sm font-bold text-slate-900">
-                          গল্প থেকে অটো বাংলা ভয়েস (ডাউনলোড ভিডিওতে থাকবে)
+                    </button>
+                  </div>
+
+                  {showAllCues && (
+                    <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3">
+                      <div className="flex flex-wrap gap-1.5">
+                        {[
+                          '(হেসে)',
+                          '(কান্নাভেজা কণ্ঠে)',
+                          '(ফিসফিস করে)',
+                          '(রাগান্বিত হয়ে)',
+                          '(অবাক হয়ে)',
+                          '(আক্ষেপ করে)',
+                          '[ধীরে ও স্পষ্ট]',
+                          '[ব্যাখ্যা করে]',
+                          '[বিরতি]',
+                        ].map((chip) => (
+                          <button
+                            key={chip}
+                            type="button"
+                            onClick={() => {
+                              const el = storyTextareaRef.current;
+                              const start = el?.selectionStart ?? storyText.length;
+                              const end = el?.selectionEnd ?? storyText.length;
+                              const prefix =
+                                start > 0 && !/[\s\n]/.test(storyText[start - 1]) ? ' ' : '';
+                              const suffix =
+                                end < storyText.length && !/[\s\n]/.test(storyText[end])
+                                  ? ' '
+                                  : ' ';
+                              const next =
+                                storyText.slice(0, start) +
+                                prefix +
+                                chip +
+                                suffix +
+                                storyText.slice(end);
+                              handleStoryChange(next);
+                              requestAnimationFrame(() => {
+                                if (el) {
+                                  const pos =
+                                    start + prefix.length + chip.length + suffix.length;
+                                  el.focus();
+                                  el.setSelectionRange(pos, pos);
+                                }
+                              });
+                            }}
+                            className="rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 transition-colors hover:border-slate-300 hover:bg-slate-100"
+                          >
+                            {chip}
+                          </button>
+                        ))}
+                      </div>
+                      <p className="mt-2 text-[11px] text-slate-500">
+                        ব্র্যাকেটের নির্দেশনা কণ্ঠে পড়া হবে না, অভিনয় ও আবেগে রূপ নেবে।
+                      </p>
+                    </div>
+                  )}
+                </div>
+
+                {/* Primary AI Director Action + Next Step */}
+                <div className="flex flex-col gap-2.5 sm:flex-row">
+                  <button
+                    type="button"
+                    onClick={handleAnalyzeStory}
+                    disabled={
+                      splitLines.length === 0 ||
+                      isAnalyzingStory ||
+                      isGeneratingVoice ||
+                      isExporting
+                    }
+                    className="flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-lg px-4 text-sm font-semibold text-white transition-colors hover:opacity-95 active:scale-[0.99] disabled:opacity-45"
+                    style={{ backgroundColor: activeTheme.uiPrimary }}
+                  >
+                    {isAnalyzingStory ? (
+                      <>
+                        <RefreshCw className="h-4 w-4 animate-spin" />
+                        <span>বিশ্লেষণ হচ্ছে...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Sparkles className="h-4 w-4 shrink-0" />
+                        <span>AI দিয়ে দৃশ্য ও আবেগ সাজান</span>
+                      </>
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('voice')}
+                    className="flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-4 text-sm font-semibold text-slate-800 transition-colors hover:bg-slate-50 whitespace-nowrap"
+                  >
+                    <span>পরবর্তী: কণ্ঠস্বর</span>
+                    <ArrowRight className="h-4 w-4 shrink-0" />
+                  </button>
+                </div>
+
+                {/* AI Summary List (clean editorial rows, zero pill spam) */}
+                {aiDirectionsSnapshot === storyText.trim() &&
+                  Object.keys(aiDirections).length > 0 && (
+                    <div className="border-t border-slate-100 pt-4">
+                      <div className="mb-2 flex items-center justify-between gap-2">
+                        <p className="flex items-center gap-1.5 text-xs font-semibold text-emerald-800">
+                          <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                          <span>
+                            AI অনুযায়ী {toBnDigits(Object.keys(aiDirections).length)}টি দৃশ্য সাজানো হয়েছে
+                          </span>
                         </p>
-                        <p className="text-xs text-slate-600">
-                          এক ক্লিকে পুরো গল্পের স্বাভাবিক বাংলা কণ্ঠ তৈরি হয়ে দৃশ্য, ঠোঁট নড়াচড়া ও ভিডিওর সাথে নিজেই মিলে যাবে
-                        </p>
+                        <button
+                          type="button"
+                          onClick={() => setActiveTab('scenes')}
+                          className="text-xs font-medium text-slate-600 hover:text-slate-900 hover:underline"
+                        >
+                          সব দেখুন
+                        </button>
+                      </div>
+                      <div className="divide-y divide-slate-100">
+                        {timelineLines.slice(0, 5).map((line, i) => {
+                          const charName = CHARACTER_MAP[line.characterId]?.name ?? line.characterId;
+                          const sceneName = SCENE_META_MAP[line.sceneId]?.name ?? line.sceneId;
+                          const actLabel =
+                            line.action && line.action !== 'none'
+                              ? ACTION_LABELS_BN[line.action]
+                              : '';
+                          return (
+                            <button
+                              key={line.overrideKey}
+                              type="button"
+                              onClick={() => {
+                                setActiveLineJump({
+                                  lineIndex: i,
+                                  nonce: Date.now(),
+                                  autoPlay: true,
+                                });
+                                previewSectionRef.current?.scrollIntoView({
+                                  behavior: 'smooth',
+                                  block: 'nearest',
+                                });
+                              }}
+                              className="flex w-full items-center justify-between gap-2 py-2 text-left text-xs text-slate-700 transition-colors hover:text-slate-950"
+                            >
+                              <span className="truncate tabular-nums">
+                                {toBnDigits(i + 1)}. {charName} · {sceneName}
+                                {actLabel ? ` · ${actLabel}` : ''}
+                              </span>
+                              <Play className="h-3 w-3 shrink-0 text-slate-400" />
+                            </button>
+                          );
+                        })}
                       </div>
                     </div>
+                  )}
 
-                    {/* Voice Pace Selector */}
-                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200/80 bg-white/80 px-3 py-2">
-                      <span className="text-xs font-bold text-slate-700">কথার গতি:</span>
-                      <div className="flex items-center gap-1.5">
+                {/* Quiet Mode Settings */}
+                <div className="flex flex-col gap-3 border-t border-slate-100 pt-4">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <span className="text-xs font-medium text-slate-700">দৃশ্যের ধরন</span>
+                    <div className="flex items-center gap-0.5 rounded-lg border border-slate-200 bg-slate-50 p-0.5">
+                      <button
+                        type="button"
+                        onClick={() => setVisualMode('cartoon')}
+                        className={`min-h-[30px] rounded-md px-3 text-xs font-semibold transition-colors whitespace-nowrap ${
+                          visualMode === 'cartoon'
+                            ? 'bg-white text-slate-900 shadow-xs'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        কার্টুন অ্যানিমেশন
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setVisualMode('custom_photo')}
+                        className={`min-h-[30px] rounded-md px-3 text-xs font-semibold transition-colors whitespace-nowrap ${
+                          visualMode === 'custom_photo'
+                            ? 'bg-white text-slate-900 shadow-xs'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        নিজের ছবি আপলোড
+                      </button>
+                    </div>
+                  </div>
+                  {visualMode === 'custom_photo' && (
+                    <div className="flex items-center justify-between gap-2 text-xs text-slate-600">
+                      <span>প্রতিটি দৃশ্যের পাশে ছবির আইকন দিয়ে নিজের ছবি বসাতে পারবেন।</span>
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab('scenes')}
+                        className="shrink-0 font-semibold text-slate-900 underline underline-offset-4"
+                      >
+                        দৃশ্য তালিকায় যান
+                      </button>
+                    </div>
+                  )}
+
+                  <label className="flex cursor-pointer items-center justify-between gap-3">
+                    <div>
+                      <p className="text-xs font-medium text-slate-800">
+                        বিজ্ঞান / DVM সহজ ব্যাখ্যা মোড
+                      </p>
+                      <p className="text-[11px] text-slate-500">
+                        ডাঃ কান্ত ও বিজ্ঞানভিত্তিক দৃশ্য নিজে থেকেই বেছে নেবে
+                      </p>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={postSettings.explainerMode}
+                      onChange={(e) => {
+                        const on = e.target.checked;
+                        updatePostSettings({ explainerMode: on });
+                        if (on) setCharacterId('vet');
+                      }}
+                      className="h-4 w-4 rounded accent-slate-900"
+                    />
+                  </label>
+                </div>
+              </div>
+            )}
+
+            {/* ============ TAB 2: VOICE & AUDIO ============ */}
+            {activeTab === 'voice' && (
+              <div className="flex flex-col gap-5 p-4 sm:p-6">
+                {/* Loaded Audio Summary (clean, compact) */}
+                {audioFileName && (
+                  <div className="flex flex-col gap-3 rounded-xl border border-emerald-200 bg-emerald-50/50 p-4">
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <p className="truncate text-sm font-semibold text-slate-900">
+                          {audioFileName}
+                        </p>
+                        <p className="mt-0.5 text-xs text-slate-600 tabular-nums">
+                          {formatBnTime(audioAnalysis?.duration ?? 0)} ·{' '}
+                          {toBnDigits(audioAnalysis?.pauses.length ?? 0)}টি বিরতি
+                          {voiceProviderLabel ? ` · ${voiceProviderLabel}` : ''}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={handleRemoveAudio}
+                        className="flex min-h-[34px] shrink-0 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 hover:bg-rose-50 hover:text-rose-700"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                        <span>সরান</span>
+                      </button>
+                    </div>
+
+                    {audioAnalysis && audioAnalysis.waveform.length > 0 && (
+                      <div
+                        className="flex h-8 items-center gap-[2px] overflow-hidden rounded-lg bg-white px-2"
+                        aria-hidden="true"
+                      >
+                        {audioAnalysis.waveform.map((peak, i) => (
+                          <div
+                            key={i}
+                            className="flex-1 rounded-full"
+                            style={{
+                              height: `${Math.max(12, Math.round(peak * 100))}%`,
+                              backgroundColor: activeTheme.uiPrimary,
+                              opacity: 0.65,
+                            }}
+                          />
+                        ))}
+                      </div>
+                    )}
+
+                    {audioStorySnapshot !== null && audioStorySnapshot !== storyText.trim() && (
+                      <p className="flex items-start gap-1.5 text-xs text-amber-800">
+                        <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                        <span>গল্প বদলেছে — সঠিক সিঙ্কের জন্য ভয়েসটি নতুন করে তৈরি করুন।</span>
+                      </p>
+                    )}
+
+                    {audioUrl && (
+                      <audio
+                        controls
+                        preload="metadata"
+                        src={audioUrl}
+                        className="h-9 w-full rounded-lg"
+                      />
+                    )}
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      {audioUrl && (
+                        <a
+                          href={audioUrl}
+                          download={`golpo-voice-${VOICE_ASCII_SLUGS[aiVoiceId] ?? 'audio'}.wav`}
+                          className="flex min-h-[38px] items-center gap-1.5 rounded-lg bg-emerald-700 px-3 text-xs font-semibold text-white transition-colors hover:bg-emerald-800"
+                        >
+                          <Download className="h-3.5 w-3.5" />
+                          <span>ফোনে ডাউনলোড (WAV)</span>
+                        </a>
+                      )}
+                      {audioBlob &&
+                        isWebShareFilesSupported(
+                          `golpo-voice-${VOICE_ASCII_SLUGS[aiVoiceId] ?? 'audio'}.wav`,
+                          audioBlob.type || 'audio/wav',
+                          audioBlob
+                        ) && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleShareFile(
+                                audioBlob,
+                                `golpo-voice-${VOICE_ASCII_SLUGS[aiVoiceId] ?? 'audio'}.wav`,
+                                audioFileName || 'বাংলা ভয়েস',
+                                audioBlob.type || 'audio/wav'
+                              )
+                            }
+                            className="flex min-h-[38px] items-center gap-1.5 rounded-lg border border-emerald-400 bg-white px-3 text-xs font-semibold text-emerald-900 hover:bg-emerald-50"
+                          >
+                            <Share2 className="h-3.5 w-3.5" />
+                            <span>শেয়ার / সেভ</span>
+                          </button>
+                        )}
+                      {audioBuffer && (
+                        <button
+                          type="button"
+                          onClick={handleDownloadVoiceWithBgm}
+                          disabled={isRenderingBgm}
+                          className="flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-50"
+                        >
+                          {isRenderingBgm ? (
+                            <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <Music className="h-3.5 w-3.5" />
+                          )}
+                          <span>ভয়েস + মিউজিক</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {/* 3-Way Voice Source Switch */}
+                <div className="grid grid-cols-3 gap-1 rounded-lg border border-slate-200 bg-slate-50 p-1">
+                  <button
+                    type="button"
+                    onClick={() => setVoiceSourceTab('ai')}
+                    className={`flex min-h-[36px] items-center justify-center gap-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap ${
+                      voiceSourceTab === 'ai'
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <Sparkles className="h-3.5 w-3.5 shrink-0" />
+                    <span>AI / ফ্রি কণ্ঠ</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setVoiceSourceTab('upload')}
+                    className={`flex min-h-[36px] items-center justify-center gap-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap ${
+                      voiceSourceTab === 'upload'
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <Upload className="h-3.5 w-3.5 shrink-0" />
+                    <span>MP3 আপলোড</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setVoiceSourceTab('mic')}
+                    className={`flex min-h-[36px] items-center justify-center gap-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap ${
+                      voiceSourceTab === 'mic'
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <Mic className="h-3.5 w-3.5 shrink-0" />
+                    <span>মাইক রেকর্ড</span>
+                  </button>
+                </div>
+
+                {/* Source: AI / Unlimited Free Neural Bengali */}
+                {voiceSourceTab === 'ai' && (
+                  <div className="flex flex-col gap-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-slate-700">
+                        {toBnDigits(AI_VOICE_PRESETS.length)}টি বাংলা কণ্ঠ
+                      </span>
+                      <div className="flex items-center gap-0.5 rounded-lg border border-slate-200 bg-slate-50 p-0.5">
                         {VOICE_PACE_OPTIONS.map((opt) => {
                           const active = voicePace === opt.id;
                           return (
@@ -1575,12 +1947,11 @@ export default function App() {
                               type="button"
                               disabled={isGeneratingVoice || isAnalyzingStory || isExporting}
                               onClick={() => setVoicePace(opt.id)}
-                              className={`min-h-[32px] rounded-lg px-3 text-xs font-bold transition-all active:scale-[0.97] ${
+                              className={`min-h-[28px] rounded-md px-2.5 text-xs font-semibold transition-colors ${
                                 active
-                                  ? 'text-white shadow-sm'
-                                  : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                                  ? 'bg-slate-900 text-white'
+                                  : 'text-slate-600 hover:text-slate-900'
                               }`}
-                              style={active ? { backgroundColor: activeTheme.uiPrimary } : undefined}
                             >
                               {opt.label}
                             </button>
@@ -1589,7 +1960,7 @@ export default function App() {
                       </div>
                     </div>
 
-                    <div className="grid max-h-[300px] grid-cols-2 gap-2 overflow-y-auto pr-0.5">
+                    <div className="studio-scroll grid max-h-[280px] grid-cols-1 gap-1.5 overflow-y-auto pr-1 sm:grid-cols-2">
                       {AI_VOICE_PRESETS.map((preset) => {
                         const selected = preset.id === aiVoiceId;
                         const spanFull = Boolean(preset.isAutoCast);
@@ -1597,37 +1968,30 @@ export default function App() {
                         return (
                           <div
                             key={preset.id}
-                            className={`flex min-h-[50px] items-center justify-between gap-1.5 rounded-xl border px-2.5 py-1.5 transition-all ${
-                              spanFull ? 'col-span-2 border-2' : ''
+                            className={`flex min-h-[48px] items-center justify-between gap-2 rounded-lg border px-3 py-1.5 transition-colors ${
+                              spanFull ? 'sm:col-span-2' : ''
                             } ${
                               selected
-                                ? 'bg-white shadow-sm'
-                                : 'border-slate-200/90 bg-white/65 hover:bg-white'
+                                ? 'border-slate-900 bg-slate-50'
+                                : 'border-slate-200 bg-white hover:border-slate-300'
                             }`}
-                            style={
-                              selected ? { borderColor: activeTheme.uiPrimary } : undefined
-                            }
                           >
                             <button
                               type="button"
                               disabled={isGeneratingVoice || isAnalyzingStory || isExporting}
                               onClick={() => setAiVoiceId(preset.id)}
-                              className="flex min-w-0 flex-1 flex-col items-start justify-center text-left disabled:opacity-55"
+                              className="flex min-w-0 flex-1 flex-col items-start text-left disabled:opacity-50"
                             >
-                              <span className="flex items-center gap-1.5 text-xs font-bold text-slate-900">
-                                {spanFull && (
-                                  <Sparkles
-                                    className="h-3.5 w-3.5 shrink-0"
-                                    style={{ color: activeTheme.uiPrimary }}
-                                  />
-                                )}
-                                <span className="truncate">{preset.label}</span>
+                              <span className="truncate text-xs font-semibold text-slate-900">
+                                {preset.label}
                               </span>
-                              <span className="truncate text-[10.5px] text-slate-600">{preset.desc}</span>
+                              <span className="truncate text-[11px] text-slate-500">
+                                {preset.desc}
+                              </span>
                             </button>
                             <button
                               type="button"
-                              title={`${preset.label} কণ্ঠে সরাসরি WAV ডাউনলোড (ভিডিও ছাড়া)`}
+                              title={`${preset.label} কণ্ঠ আলাদা WAV ডাউনলোড`}
                               aria-label={`${preset.label} ডাউনলোড`}
                               disabled={
                                 splitLines.length === 0 ||
@@ -1636,7 +2000,7 @@ export default function App() {
                                 isExporting
                               }
                               onClick={() => handleDownloadVoiceOnly(preset.id)}
-                              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-slate-50 text-slate-700 transition-colors hover:border-emerald-400 hover:bg-emerald-50 hover:text-emerald-800 disabled:opacity-45"
+                              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-600 transition-colors hover:border-slate-400 hover:text-slate-900 disabled:opacity-40"
                             >
                               {isThisDl ? (
                                 <RefreshCw className="h-3.5 w-3.5 animate-spin" />
@@ -1650,7 +2014,7 @@ export default function App() {
                     </div>
 
                     {!isGeneratingVoice ? (
-                      <div className="flex flex-col gap-2">
+                      <div className="flex flex-col gap-2.5">
                         <button
                           type="button"
                           onClick={handleGenerateAiVoice}
@@ -1660,18 +2024,18 @@ export default function App() {
                             isAnalyzingStory ||
                             isExporting
                           }
-                          className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl px-4 text-sm font-bold text-white shadow-sm transition-transform active:scale-[0.98] disabled:opacity-50"
+                          className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg px-4 text-sm font-semibold text-white transition-colors hover:opacity-95 active:scale-[0.99] disabled:opacity-45"
                           style={{ backgroundColor: activeTheme.uiPrimary }}
                         >
-                          <Sparkles className="h-4.5 w-4.5 shrink-0" />
+                          <Sparkles className="h-4 w-4 shrink-0" />
                           <span>
                             {aiVoiceId === 'auto'
-                              ? 'ভয়েস তৈরি করুন (অটো চরিত্র · ভিডিওসহ)'
-                              : 'ভয়েস তৈরি করুন (ভিডিওতে ব্যবহার করুন)'}
+                              ? 'ভয়েস তৈরি করুন (অটো চরিত্র)'
+                              : 'ভয়েস তৈরি করুন (ভিডিওতে যুক্ত হবে)'}
                           </span>
                         </button>
 
-                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
                           <button
                             type="button"
                             onClick={() => handleDownloadVoiceOnly(aiVoiceId)}
@@ -1681,10 +2045,10 @@ export default function App() {
                               isAnalyzingStory ||
                               isExporting
                             }
-                            className="flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl border border-emerald-400 bg-emerald-50 px-3 text-xs font-bold text-emerald-900 shadow-sm transition-colors hover:bg-emerald-100 disabled:opacity-50"
+                            className="flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-800 transition-colors hover:bg-slate-50 disabled:opacity-45 whitespace-nowrap"
                           >
-                            <Download className="h-4 w-4 shrink-0" />
-                            <span>সরাসরি ভয়েস ডাউনলোড (WAV)</span>
+                            <Download className="h-3.5 w-3.5 shrink-0" />
+                            <span>শুধু ভয়েস WAV</span>
                           </button>
 
                           <button
@@ -1696,34 +2060,65 @@ export default function App() {
                               isAnalyzingStory ||
                               isExporting
                             }
-                            className="flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl border border-indigo-300 bg-indigo-50 px-3 text-xs font-bold text-indigo-900 shadow-sm transition-colors hover:bg-indigo-100 disabled:opacity-50"
+                            className="flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-800 transition-colors hover:bg-slate-50 disabled:opacity-45 whitespace-nowrap"
                           >
-                            <Download className="h-4 w-4 shrink-0" />
-                            <span>সব {toBnDigits(AI_VOICE_PRESETS.length)}টি কণ্ঠ ডাউনলোড (ZIP)</span>
+                            <Download className="h-3.5 w-3.5 shrink-0" />
+                            <span>সব {toBnDigits(AI_VOICE_PRESETS.length)}টি (ZIP)</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            disabled={splitLines.length === 0}
+                            onClick={() => {
+                              if (isBrowserSpeaking) {
+                                stopBrowserSpeech();
+                                setIsBrowserSpeaking(false);
+                              } else {
+                                setErrorMsg(null);
+                                const ok = speakBengaliBrowser(splitLines, voicePace, () =>
+                                  setIsBrowserSpeaking(false)
+                                );
+                                if (ok) {
+                                  setIsBrowserSpeaking(true);
+                                } else {
+                                  setErrorMsg(
+                                    'আপনার ব্রাউজারে বাংলা ভয়েস রিডার চালু নেই। উপরের ভয়েস বাটন বা MP3 ব্যবহার করুন।'
+                                  );
+                                }
+                              }
+                            }}
+                            className={`flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg border px-2.5 text-xs font-semibold transition-colors disabled:opacity-45 whitespace-nowrap ${
+                              isBrowserSpeaking
+                                ? 'border-rose-300 bg-rose-50 text-rose-800 hover:bg-rose-100'
+                                : 'border-slate-200 bg-white text-slate-800 hover:bg-slate-50'
+                            }`}
+                          >
+                            <Volume2 className="h-3.5 w-3.5 shrink-0" />
+                            <span>{isBrowserSpeaking ? 'থামান' : 'ফ্রি শুনে দেখুন'}</span>
                           </button>
                         </div>
                       </div>
                     ) : (
-                      <div className="flex flex-col gap-2 rounded-xl bg-white/90 p-3">
-                        <div className="flex items-center justify-between text-xs font-bold text-slate-800">
-                          <span className="flex items-center gap-1.5">
-                            <RefreshCw className="h-3.5 w-3.5 animate-spin" />
-                            <span>
+                      <div className="flex flex-col gap-2 rounded-xl border border-slate-200 bg-slate-50 p-3.5">
+                        <div className="flex items-center justify-between gap-2 text-xs font-semibold text-slate-800">
+                          <span className="flex items-center gap-1.5 truncate">
+                            <RefreshCw className="h-3.5 w-3.5 shrink-0 animate-spin" />
+                            <span className="truncate">
                               {voiceStatusLabel ||
-                                `ভয়েস তৈরি হচ্ছে (${toBnDigits(voiceProgress.done)}/${toBnDigits(
+                                `তৈরি হচ্ছে (${toBnDigits(voiceProgress.done)}/${toBnDigits(
                                   Math.max(1, voiceProgress.total)
-                                )} অংশ)...`}
+                                )})`}
                             </span>
                           </span>
                           <button
                             type="button"
                             onClick={handleCancelAiVoice}
-                            className="font-semibold text-rose-600 hover:underline"
+                            className="shrink-0 font-semibold text-rose-600 hover:underline"
                           >
                             বাতিল
                           </button>
                         </div>
-                        <div className="h-2 w-full overflow-hidden rounded-full bg-slate-200">
+                        <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-200">
                           <div
                             className="h-full rounded-full transition-all duration-300"
                             style={{
@@ -1740,54 +2135,17 @@ export default function App() {
                       </div>
                     )}
 
-                    {/* Always-Free Unlimited In-Browser Bengali Voice Preview */}
-                    <button
-                      type="button"
-                      disabled={splitLines.length === 0}
-                      onClick={() => {
-                        if (isBrowserSpeaking) {
-                          stopBrowserSpeech();
-                          setIsBrowserSpeaking(false);
-                        } else {
-                          setErrorMsg(null);
-                          const ok = speakBengaliBrowser(splitLines, voicePace, () =>
-                            setIsBrowserSpeaking(false)
-                          );
-                          if (ok) {
-                            setIsBrowserSpeaking(true);
-                          } else {
-                            setErrorMsg('আপনার ব্রাউজারে বাংলা ভয়েস রিডার চালু নেই। মাইক রেকর্ড বা MP3 আপলোড ব্যবহার করুন।');
-                          }
-                        }
-                      }}
-                      className={`flex min-h-[40px] w-full items-center justify-center gap-2 rounded-xl border px-3 text-xs font-bold transition-colors disabled:opacity-50 ${
-                        isBrowserSpeaking
-                          ? 'border-rose-300 bg-rose-50 text-rose-800 hover:bg-rose-100'
-                          : 'border-slate-300 bg-white text-slate-800 hover:bg-slate-50'
-                      }`}
-                    >
-                      <Volume2 className="h-4 w-4 shrink-0" />
-                      <span>
-                        {isBrowserSpeaking
-                          ? 'ফ্রি ব্রাউজার কণ্ঠ থামান'
-                          : 'ফ্রি বাংলা কণ্ঠে শুনুন (সীমাহীন · অফলাইন)'}
-                      </span>
-                    </button>
-
-                    <p className="text-[11px] leading-relaxed text-emerald-800 font-medium">
-                      ✓ অটো ব্যাকআপ চালু: Gemini-এর দৈনিক সীমা শেষ হলেও অটোমেটিক <strong>ফ্রি Neural বাংলা কণ্ঠ (সীমাহীন)</strong> দিয়ে ভিডিও ও WAV ভয়েস তৈরি হবে!
+                    <p className="text-[11px] leading-relaxed text-slate-500">
+                      Gemini-এর দৈনিক সীমা শেষ হলে স্বয়ংক্রিয়ভাবে ফ্রি Neural বাংলা কণ্ঠ (সীমাহীন) দিয়ে অডিও ও ভিডিও তৈরি হবে।
                     </p>
                   </div>
+                )}
 
-                  <div className="flex items-center gap-2 text-[11px] font-medium text-slate-400">
-                    <span className="h-px flex-1 bg-slate-200" />
-                    <span>অথবা নিজের অডিও ব্যবহার করুন</span>
-                    <span className="h-px flex-1 bg-slate-200" />
-                  </div>
-
+                {/* Source: Upload MP3 */}
+                {voiceSourceTab === 'upload' && (
                   <label
                     htmlFor="audio-upload-input"
-                    className="flex min-h-[84px] cursor-pointer flex-col items-center justify-center gap-1 rounded-xl border-2 border-dashed border-slate-300 bg-slate-50/80 px-4 py-3.5 text-center transition-colors hover:border-slate-400 hover:bg-slate-50"
+                    className="flex min-h-[148px] cursor-pointer flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-slate-300 bg-slate-50/70 px-4 py-6 text-center transition-colors hover:border-slate-400 hover:bg-slate-50"
                   >
                     {isAnalyzingAudio ? (
                       <>
@@ -1798,14 +2156,20 @@ export default function App() {
                       </>
                     ) : (
                       <>
-                        <Upload className="h-5 w-5" style={{ color: activeTheme.uiPrimary }} />
+                        <Upload className="h-6 w-6 text-slate-500" />
                         <span className="text-sm font-semibold text-slate-800">
-                          MP3 বা অডিও ফাইল আপলোড করুন (সর্বোচ্চ ২০ মিনিট)
+                          MP3, WAV বা M4A ফাইল নির্বাচন করুন
+                        </span>
+                        <span className="text-xs text-slate-500">
+                          সর্বোচ্চ ২০ মিনিট · দৃশ্য ও ঠোঁট নড়াচড়া নিজেই মিলে যাবে
                         </span>
                       </>
                     )}
                   </label>
+                )}
 
+                {/* Source: In-App Mic Recorder */}
+                {voiceSourceTab === 'mic' && (
                   <MicRecorder
                     accentColor={activeTheme.uiPrimary}
                     scriptLines={splitLines}
@@ -1813,734 +2177,693 @@ export default function App() {
                     onRecorded={(blob, name) => loadAudioBlob(blob, name)}
                     onError={(msg) => setErrorMsg(msg)}
                   />
+                )}
+
+                {/* Footer Step Links */}
+                <div className="flex items-center justify-between border-t border-slate-100 pt-4 text-xs font-semibold">
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('story')}
+                    className="flex items-center gap-1 text-slate-600 hover:text-slate-900"
+                  >
+                    <ArrowLeft className="h-3.5 w-3.5" />
+                    <span>গল্প</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('style')}
+                    className="flex items-center gap-1 text-slate-900 hover:underline"
+                  >
+                    <span>পরবর্তী: সাজসজ্জা</span>
+                    <ArrowRight className="h-3.5 w-3.5" />
+                  </button>
                 </div>
-              ) : (
-                <div className="flex flex-col gap-3 rounded-xl border border-emerald-200 bg-emerald-50/60 p-3.5">
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="flex min-w-0 items-start gap-2.5">
-                      <Volume2 className="mt-0.5 h-5 w-5 shrink-0 text-emerald-700" />
-                      <div className="min-w-0">
-                        <p className="truncate text-sm font-semibold text-slate-900">
-                          {audioFileName}
-                        </p>
-                        <p className="text-xs text-emerald-800 tabular-nums">
-                          দৈর্ঘ্য: {formatBnTime(audioAnalysis?.duration ?? 0)} ·{' '}
-                          {toBnDigits(audioAnalysis?.pauses.length ?? 0)}টি বিরতি শনাক্ত
-                          {voiceProviderLabel ? ` · ${voiceProviderLabel}` : ''}
-                        </p>
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={handleRemoveAudio}
-                      className="flex min-h-[40px] shrink-0 items-center gap-1 rounded-lg border border-emerald-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-rose-50 hover:text-rose-700"
-                    >
-                      <X className="h-4 w-4" />
-                      <span>সরান</span>
-                    </button>
-                  </div>
+              </div>
+            )}
 
-                  {audioAnalysis && audioAnalysis.waveform.length > 0 && (
-                    <div
-                      className="flex h-10 items-center gap-[2px] overflow-hidden rounded-lg bg-white/80 px-2"
-                      aria-hidden="true"
-                    >
-                      {audioAnalysis.waveform.map((peak, i) => (
-                        <div
-                          key={i}
-                          className="flex-1 rounded-full"
-                          style={{
-                            height: `${Math.max(12, Math.round(peak * 100))}%`,
-                            backgroundColor: activeTheme.uiPrimary,
-                            opacity: 0.72,
-                          }}
-                        />
-                      ))}
-                    </div>
-                  )}
-
-                  {audioStorySnapshot !== null && audioStorySnapshot !== storyText.trim() && (
-                    <div className="flex items-start gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-900">
-                      <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
-                      <span>
-                        গল্পের লেখা পরিবর্তন করেছেন — সঠিক লাইন ও দৃশ্য সিঙ্ক পেতে অডিওটি সরিয়ে নতুন করে ভয়েস তৈরি করুন বা আপলোড করুন।
-                      </span>
-                    </div>
-                  )}
-
-                  {audioUrl && (
-                    <audio
-                      controls
-                      preload="metadata"
-                      src={audioUrl}
-                      className="h-10 w-full rounded-lg"
-                    />
-                  )}
-
-                  <div className="flex flex-wrap items-center gap-2">
-                    {audioUrl && (
-                      <a
-                        href={audioUrl}
-                        download={`golpo-voice-${VOICE_ASCII_SLUGS[aiVoiceId] ?? 'audio'}.wav`}
-                        className="flex min-h-[42px] items-center gap-1.5 rounded-xl bg-emerald-700 px-3.5 text-xs font-bold text-white shadow-sm transition-colors hover:bg-emerald-800 active:scale-[0.98]"
-                      >
-                        <Download className="h-3.5 w-3.5" />
-                        <span>ফোনে ডাউনলোড (WAV)</span>
-                      </a>
-                    )}
-                    {audioBlob &&
-                      isWebShareFilesSupported(
-                        `golpo-voice-${VOICE_ASCII_SLUGS[aiVoiceId] ?? 'audio'}.wav`,
-                        audioBlob.type || 'audio/wav',
-                        audioBlob
-                      ) && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            handleShareFile(
-                              audioBlob,
-                              `golpo-voice-${VOICE_ASCII_SLUGS[aiVoiceId] ?? 'audio'}.wav`,
-                              audioFileName || 'বাংলা ভয়েস',
-                              audioBlob.type || 'audio/wav'
-                            )
-                          }
-                          className="flex min-h-[42px] items-center gap-1.5 rounded-xl border border-emerald-500 bg-white px-3.5 text-xs font-bold text-emerald-900 shadow-sm transition-colors hover:bg-emerald-50"
-                        >
-                          <Share2 className="h-3.5 w-3.5" />
-                          <span>শেয়ার / ফোনে সেভ</span>
-                        </button>
-                      )}
-                    {audioBuffer && (
+            {/* ============ TAB 3: STYLE, MUSIC & POST ============ */}
+            {activeTab === 'style' && (
+              <div id="style-picker" className="flex flex-col divide-y divide-slate-100">
+                {/* Video Aspect Ratio, Default Character & Theme */}
+                <div className="flex flex-col gap-5 p-4 sm:p-6">
+                  <div>
+                    <h2 className="mb-2.5 text-sm font-semibold text-slate-900">ভিডিওর মাপ</h2>
+                    <div className="grid grid-cols-2 gap-2.5">
                       <button
                         type="button"
-                        onClick={handleDownloadVoiceWithBgm}
+                        onClick={() => handleAspectRatioChange('16:9')}
+                        className={`flex min-h-[52px] items-center justify-center gap-2.5 rounded-xl border px-3 transition-colors ${
+                          aspectRatio === '16:9'
+                            ? 'border-slate-900 bg-slate-50 text-slate-900'
+                            : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300'
+                        }`}
+                      >
+                        <MonitorPlay className="h-4.5 w-4.5 shrink-0" />
+                        <div className="text-left leading-tight">
+                          <div className="text-xs font-semibold">১৬:৯ YouTube</div>
+                          <div className="text-[11px] text-slate-500 tabular-nums">১২৮০×৭২০</div>
+                        </div>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => handleAspectRatioChange('9:16')}
+                        className={`flex min-h-[52px] items-center justify-center gap-2.5 rounded-xl border px-3 transition-colors ${
+                          aspectRatio === '9:16'
+                            ? 'border-slate-900 bg-slate-50 text-slate-900'
+                            : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300'
+                        }`}
+                      >
+                        <Smartphone className="h-4.5 w-4.5 shrink-0" />
+                        <div className="text-left leading-tight">
+                          <div className="text-xs font-semibold">৯:১৬ Reels</div>
+                          <div className="text-[11px] text-slate-500 tabular-nums">৭২০×১২৮০</div>
+                        </div>
+                      </button>
+                    </div>
+                  </div>
+
+                  <div>
+                    <h2 className="mb-2 text-sm font-semibold text-slate-900">মূল চরিত্র</h2>
+                    <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                      {CHARACTERS.map((char) => {
+                        const isSelected = char.id === characterId;
+                        return (
+                          <button
+                            key={char.id}
+                            type="button"
+                            onClick={() => handleCharacterChange(char.id)}
+                            className={`flex min-h-[92px] flex-col items-center justify-center gap-1 rounded-xl border p-2 text-center transition-colors ${
+                              isSelected
+                                ? 'border-slate-900 bg-slate-50'
+                                : 'border-slate-200 bg-white hover:border-slate-300'
+                            }`}
+                          >
+                            <CharacterThumbnail
+                              character={char}
+                              bgColor={isSelected ? '#ffffff' : activeTheme.uiBg}
+                              outlineColor={activeTheme.outline}
+                              selected={isSelected}
+                            />
+                            <span className="text-xs font-semibold text-slate-900 whitespace-nowrap">
+                              {char.name}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div>
+                    <h2 className="mb-2 text-sm font-semibold text-slate-900">রঙের থিম</h2>
+                    <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                      {THEMES.map((th) => {
+                        const isSelected = th.id === themeId;
+                        return (
+                          <button
+                            key={th.id}
+                            type="button"
+                            onClick={() => handleThemeChange(th.id)}
+                            className={`flex min-h-[58px] flex-col items-start justify-between rounded-xl border p-2.5 text-left transition-colors ${
+                              isSelected
+                                ? 'border-slate-900 bg-slate-50'
+                                : 'border-slate-200 bg-white hover:border-slate-300'
+                            }`}
+                          >
+                            <div className="flex w-full gap-1 overflow-hidden rounded-sm">
+                              <span className="h-3 flex-1" style={{ backgroundColor: th.skyTop }} />
+                              <span className="h-3 flex-1" style={{ backgroundColor: th.sun }} />
+                              <span className="h-3 flex-1" style={{ backgroundColor: th.grass }} />
+                              <span
+                                className="h-3 flex-1"
+                                style={{ backgroundColor: th.uiPrimary }}
+                              />
+                            </div>
+                            <span className="mt-1.5 text-xs font-semibold text-slate-900 whitespace-nowrap">
+                              {th.name}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Audio, BGM, SFX & Offline Music Download */}
+                <div id="post-studio" className="flex flex-col gap-4 p-4 sm:p-6">
+                  <div className="flex items-center justify-between gap-3">
+                    <div>
+                      <h2 className="text-sm font-semibold text-slate-900">আবহসংগীত (BGM)</h2>
+                      <p className="text-xs text-slate-500">কণ্ঠস্বর এলে মিউজিক নিজেই কমে যাবে</p>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={postSettings.bgmEnabled}
+                      onChange={(e) => updatePostSettings({ bgmEnabled: e.target.checked })}
+                      className="h-4.5 w-4.5 rounded accent-slate-900"
+                    />
+                  </div>
+
+                  {postSettings.bgmEnabled && (
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <div>
+                        <label className="mb-1 block text-xs font-medium text-slate-600">
+                          মিউজিকের ধরন
+                        </label>
+                        <select
+                          value={postSettings.bgmMood}
+                          onChange={(e) =>
+                            updatePostSettings({ bgmMood: e.target.value as BgmMood })
+                          }
+                          className="min-h-[38px] w-full rounded-lg border border-slate-200 bg-slate-50 px-3 text-xs font-medium text-slate-800 focus:border-slate-400 focus:bg-white focus:outline-none"
+                        >
+                          {BGM_MOOD_OPTIONS.map((opt) => (
+                            <option key={opt.id} value={opt.id}>
+                              {opt.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className="mb-1 flex items-center justify-between text-xs font-medium text-slate-600">
+                          <span>ভলিউম</span>
+                          <span className="tabular-nums">
+                            {toBnDigits(Math.round(postSettings.bgmVolume * 100))}%
+                          </span>
+                        </label>
+                        <input
+                          type="range"
+                          min={0.05}
+                          max={1}
+                          step={0.05}
+                          value={postSettings.bgmVolume}
+                          onChange={(e) =>
+                            updatePostSettings({ bgmVolume: Number(e.target.value) })
+                          }
+                          className="mt-2 h-1.5 w-full cursor-pointer appearance-none rounded-lg bg-slate-200 accent-slate-900"
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Clean Offline BGM WAV Downloader Row */}
+                  <div className="flex flex-col gap-2 rounded-xl border border-slate-200 bg-slate-50/70 p-3 sm:flex-row sm:items-center sm:justify-between">
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold text-slate-800">
+                        আলাদা মিউজিক ডাউনলোড (WAV · অফলাইন)
+                      </p>
+                      <p className="text-[11px] text-slate-500">
+                        সীমাহীন দৈর্ঘ্য · ইন্টারনেট ছাড়াই ব্রাউজারে তৈরি হয়
+                      </p>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-2">
+                      <select
+                        aria-label="মিউজিকের দৈর্ঘ্য"
+                        value={bgmDownloadDur}
+                        onChange={(e) => setBgmDownloadDur(Number(e.target.value))}
+                        className="min-h-[36px] rounded-lg border border-slate-200 bg-white px-2 text-xs font-medium text-slate-800 focus:outline-none"
+                      >
+                        <option value={60}>১ মিনিট</option>
+                        <option value={180}>৩ মিনিট</option>
+                        <option value={300}>৫ মিনিট</option>
+                        <option value={600}>১০ মিনিট</option>
+                        <option value={1200}>২০ মিনিট</option>
+                        <option value={0}>ভিডিওর সমান</option>
+                      </select>
+                      <button
+                        type="button"
+                        onClick={() => handleDownloadBgm(bgmDownloadDur)}
                         disabled={isRenderingBgm}
-                        className="flex min-h-[42px] items-center gap-1.5 rounded-xl border border-emerald-400 bg-white px-3.5 text-xs font-bold text-emerald-900 shadow-sm transition-colors hover:bg-emerald-50 disabled:opacity-50"
+                        className="flex min-h-[36px] items-center gap-1.5 rounded-lg bg-slate-900 px-3 text-xs font-semibold text-white transition-colors hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap"
                       >
                         {isRenderingBgm ? (
                           <RefreshCw className="h-3.5 w-3.5 animate-spin" />
                         ) : (
-                          <Music className="h-3.5 w-3.5" />
+                          <Download className="h-3.5 w-3.5" />
                         )}
-                        <span>ভয়েস + মিউজিক (WAV)</span>
-                      </button>
-                    )}
-                    <label
-                      htmlFor="audio-upload-input"
-                      className="cursor-pointer px-2 text-xs font-semibold underline decoration-emerald-500/60 underline-offset-4 text-emerald-800"
-                    >
-                      অন্য অডিও ফাইল দিন
-                    </label>
-                  </div>
-
-                  {/* Download ANY other Bengali voice or ALL 16 voices as ZIP without removing loaded audio */}
-                  <div className="flex flex-col gap-2 rounded-xl border border-indigo-200 bg-white/85 p-2.5 sm:flex-row sm:items-center sm:justify-between">
-                    <div className="flex min-w-0 flex-1 items-center gap-2">
-                      <select
-                        aria-label="অন্য বাংলা কণ্ঠ বেছে নিন"
-                        value={quickDlVoiceId}
-                        onChange={(e) => setQuickDlVoiceId(e.target.value as AiVoicePresetId)}
-                        disabled={isGeneratingVoice}
-                        className="min-h-[36px] min-w-0 flex-1 rounded-lg border border-slate-200 bg-slate-50 px-2 text-xs font-bold text-slate-800 focus:outline-none"
-                      >
-                        {AI_VOICE_PRESETS.map((p) => (
-                          <option key={p.id} value={p.id}>
-                            {p.label} ({p.desc})
-                          </option>
-                        ))}
-                      </select>
-                      <button
-                        type="button"
-                        disabled={isGeneratingVoice || splitLines.length === 0}
-                        onClick={() => handleDownloadVoiceOnly(quickDlVoiceId)}
-                        className="flex min-h-[36px] shrink-0 items-center gap-1 rounded-lg bg-emerald-700 px-2.5 text-[11px] font-bold text-white hover:bg-emerald-800 disabled:opacity-50"
-                      >
-                        <Download className="h-3.5 w-3.5" />
                         <span>ডাউনলোড</span>
                       </button>
                     </div>
-                    <button
-                      type="button"
-                      disabled={isGeneratingVoice || splitLines.length === 0}
-                      onClick={handleDownloadAllVoicesZip}
-                      className="flex min-h-[36px] shrink-0 items-center justify-center gap-1 rounded-lg bg-indigo-700 px-2.5 text-[11px] font-bold text-white hover:bg-indigo-800 disabled:opacity-50"
-                    >
-                      <Download className="h-3.5 w-3.5" />
-                      <span>সব {toBnDigits(AI_VOICE_PRESETS.length)}টি (ZIP)</span>
-                    </button>
                   </div>
 
-                  {isGeneratingVoice && (
-                    <div className="flex items-center justify-between gap-2 rounded-lg bg-white/95 px-3 py-2 text-xs font-bold text-slate-800">
-                      <span className="flex items-center gap-1.5">
-                        <RefreshCw className="h-3.5 w-3.5 animate-spin" />
-                        <span>
-                          {voiceStatusLabel ||
-                            `তৈরি হচ্ছে (${toBnDigits(voiceProgress.done)}/${toBnDigits(
-                              Math.max(1, voiceProgress.total)
-                            )})...`}
-                        </span>
-                      </span>
-                      <button
-                        type="button"
-                        onClick={handleCancelAiVoice}
-                        className="text-rose-600 hover:underline"
-                      >
-                        বাতিল
-                      </button>
-                    </div>
-                  )}
-                </div>
-              )}
+                  {/* SFX & Subtitle Style */}
+                  <div className="grid grid-cols-1 gap-3 pt-1 sm:grid-cols-2">
+                    <label className="flex cursor-pointer items-center justify-between gap-2 text-xs font-medium text-slate-800">
+                      <span>বাস্তব সাউন্ড ইফেক্ট (SFX)</span>
+                      <input
+                        type="checkbox"
+                        checked={postSettings.sfxEnabled}
+                        onChange={(e) => updatePostSettings({ sfxEnabled: e.target.checked })}
+                        className="h-4 w-4 rounded accent-slate-900"
+                      />
+                    </label>
 
-              {savedDownload && (
-                <div
-                  ref={savedDownloadCardRef}
-                  className="mt-3 flex flex-col gap-2.5 rounded-xl border-2 border-emerald-400 bg-emerald-50 p-3.5 shadow-sm"
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <p className="flex items-center gap-1.5 text-xs font-extrabold text-emerald-950">
-                        <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-700" />
-                        <span>ফোনে সেভ করার জন্য প্রস্তুত!</span>
-                      </p>
-                      <p className="mt-0.5 truncate text-xs font-semibold text-emerald-900">
-                        {savedDownload.label} · {formatFileSizeBn(savedDownload.sizeBytes)}
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={handleDismissSavedDownload}
-                      aria-label="বন্ধ করুন"
-                      className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-emerald-800 hover:bg-emerald-100"
-                    >
-                      <X className="h-4 w-4" />
-                    </button>
-                  </div>
-
-                  {savedDownload.isAudio && (
-                    <audio
-                      controls
-                      preload="metadata"
-                      src={savedDownload.url}
-                      className="h-10 w-full rounded-lg"
-                    />
-                  )}
-
-                  <div className="flex flex-wrap items-center gap-2">
-                    <a
-                      href={savedDownload.url}
-                      download={savedDownload.fileName}
-                      className="flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-xl bg-emerald-700 px-4 text-xs font-extrabold text-white shadow-sm transition-colors hover:bg-emerald-800 active:scale-[0.98]"
-                    >
-                      <Download className="h-4 w-4 shrink-0" />
-                      <span>ফোনে ডাউনলোড করুন</span>
-                    </a>
-                    {isWebShareFilesSupported(
-                      savedDownload.fileName,
-                      savedDownload.mimeType,
-                      savedDownload.blob
-                    ) && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          handleShareFile(
-                            savedDownload.blob,
-                            savedDownload.fileName,
-                            savedDownload.label,
-                            savedDownload.mimeType
-                          )
-                        }
-                        className="flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-xl border-2 border-emerald-600 bg-white px-4 text-xs font-extrabold text-emerald-900 shadow-sm transition-colors hover:bg-emerald-100 active:scale-[0.98]"
-                      >
-                        <Share2 className="h-4 w-4 shrink-0" />
-                        <span>শেয়ার / ফোনে সেভ</span>
-                      </button>
-                    )}
-                  </div>
-
-                  <p className="text-[11px] leading-relaxed text-emerald-900">
-                    ডাউনলোড শুরু না হলে <strong>শেয়ার / ফোনে সেভ</strong> চাপুন (Drive/Files-এ সেভ করুন) অথবা উপরের প্লেয়ারের (⋮) থেকে Download দিন।
-                  </p>
-                </div>
-              )}
-
-              {!audioFileName && (
-                <p className="mt-2.5 flex items-start gap-1.5 text-xs leading-relaxed text-slate-600">
-                  <VolumeX className="mt-0.5 h-3.5 w-3.5 shrink-0 text-slate-400" />
-                  <span>
-                    ভয়েসসহ ভিডিও ডাউনলোড করতে উপরের <strong>অটো বাংলা ভয়েস</strong> বাটনে চাপুন (অথবা MP3/রেকর্ড দিন)।
-                  </span>
-                </p>
-              )}
-            </section>
-
-            {/* Step 3: Auto Background Music & Post-Ready Settings */}
-            <section
-              id="post-studio"
-              className="rounded-2xl border border-slate-200/90 bg-white p-4 shadow-sm sm:p-5"
-            >
-              <div className="mb-4 flex items-center justify-between gap-2">
-                <h2 className="flex items-center gap-2 text-base font-bold text-slate-900 sm:text-lg">
-                  <Music className="h-5 w-5" style={{ color: activeTheme.uiPrimary }} />
-                  <span>৩. অটো আবহসংগীত ও পোস্ট সেটিংস</span>
-                </h2>
-              </div>
-
-              {/* BGM Controls */}
-              <div className="mb-5 flex flex-col gap-3 rounded-xl bg-slate-50/90 p-3.5">
-                <label className="flex cursor-pointer items-center justify-between gap-3">
-                  <div>
-                    <p className="text-sm font-bold text-slate-900">
-                      স্বয়ংক্রিয় আবহসংগীত (BGM)
-                    </p>
-                    <p className="text-xs text-slate-500">
-                      কণ্ঠস্বর এলে মিউজিক নিজেই আস্তে হয়ে যাবে
-                    </p>
-                  </div>
-                  <input
-                    type="checkbox"
-                    checked={postSettings.bgmEnabled}
-                    onChange={(e) => updatePostSettings({ bgmEnabled: e.target.checked })}
-                    className="h-5 w-5 rounded accent-amber-600"
-                    style={{ accentColor: activeTheme.uiPrimary }}
-                  />
-                </label>
-
-                {postSettings.bgmEnabled && (
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                    <div>
-                      <label className="mb-1 block text-xs font-semibold text-slate-700">
-                        মিউজিকের ধরন
-                      </label>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-medium text-slate-800">সাবটাইটেল</span>
                       <select
-                        value={postSettings.bgmMood}
+                        value={postSettings.subtitleStyle}
                         onChange={(e) =>
-                          updatePostSettings({ bgmMood: e.target.value as BgmMood })
+                          updatePostSettings({
+                            subtitleStyle: e.target.value as PostSettings['subtitleStyle'],
+                          })
                         }
-                        className="min-h-[42px] w-full rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-800 focus:border-amber-500 focus:outline-none"
+                        className="min-h-[34px] rounded-lg border border-slate-200 bg-slate-50 px-2 text-xs font-medium text-slate-800 focus:outline-none"
                       >
-                        {BGM_MOOD_OPTIONS.map((opt) => (
-                          <option key={opt.id} value={opt.id}>
-                            {opt.label}
-                          </option>
-                        ))}
+                        <option value="viral_pop">ভাইরাল পপ-আপ</option>
+                        <option value="classic">ক্লাসিক কারাওকে</option>
                       </select>
                     </div>
+                  </div>
+                </div>
 
+                {/* Collapsible Post Text, Cards & Quiz */}
+                <details className="group p-4 sm:p-6">
+                  <summary className="flex cursor-pointer list-none items-center justify-between text-sm font-semibold text-slate-900">
+                    <span>পোস্ট কার্ড ও লেখা (শিরোনাম, হুক, আউটরো, কুইজ)</span>
+                    <ChevronDown className="h-4 w-4 text-slate-500 transition-transform group-open:rotate-180" />
+                  </summary>
+
+                  <div className="mt-4 flex flex-col gap-3.5">
                     <div>
-                      <label className="mb-1 flex items-center justify-between text-xs font-semibold text-slate-700">
-                        <span>ভলিউম</span>
-                        <span className="tabular-nums">
-                          {toBnDigits(Math.round(postSettings.bgmVolume * 100))}%
-                        </span>
+                      <label
+                        htmlFor="hook-input"
+                        className="mb-1 block text-xs font-medium text-slate-700"
+                      >
+                        প্রথম ৩ সেকেন্ডের হুক লাইন
                       </label>
                       <input
-                        type="range"
-                        min={0.05}
-                        max={1}
-                        step={0.05}
-                        value={postSettings.bgmVolume}
-                        onChange={(e) =>
-                          updatePostSettings({ bgmVolume: Number(e.target.value) })
-                        }
-                        className="mt-2 h-2 w-full cursor-pointer appearance-none rounded-lg bg-slate-200"
-                        style={{ accentColor: activeTheme.uiPrimary }}
+                        id="hook-input"
+                        type="text"
+                        value={postSettings.hookText}
+                        onChange={(e) => updatePostSettings({ hookText: e.target.value })}
+                        placeholder="যেমন: জানেন কি ভ্যাকসিন শরীরে কীভাবে কাজ করে?"
+                        className="min-h-[40px] w-full rounded-lg border border-slate-200 bg-slate-50/70 px-3 text-sm text-slate-900 focus:border-slate-400 focus:bg-white focus:outline-none"
                       />
                     </div>
+
+                    <div>
+                      <div className="mb-1 flex items-center justify-between gap-2">
+                        <label
+                          htmlFor="story-title-input"
+                          className="text-xs font-medium text-slate-700"
+                        >
+                          গল্পের শিরোনাম (ইন্ট্রো ও থাম্বনেইল)
+                        </label>
+                        <label className="flex cursor-pointer items-center gap-1.5 text-xs text-slate-600">
+                          <input
+                            type="checkbox"
+                            checked={postSettings.showIntro}
+                            onChange={(e) => updatePostSettings({ showIntro: e.target.checked })}
+                            className="h-3.5 w-3.5 rounded accent-slate-900"
+                          />
+                          <span>ইন্ট্রো</span>
+                        </label>
+                      </div>
+                      <input
+                        id="story-title-input"
+                        type="text"
+                        value={postSettings.title}
+                        onChange={(e) => updatePostSettings({ title: e.target.value })}
+                        placeholder="যেমন: গ্রামের ছোট্ট স্বপ্ন"
+                        className="min-h-[40px] w-full rounded-lg border border-slate-200 bg-slate-50/70 px-3 text-sm text-slate-900 focus:border-slate-400 focus:bg-white focus:outline-none"
+                      />
+                    </div>
+
+                    <div>
+                      <div className="mb-1 flex items-center justify-between gap-2">
+                        <label
+                          htmlFor="outro-text-input"
+                          className="text-xs font-medium text-slate-700"
+                        >
+                          সমাপ্তি বার্তা (আউটরো)
+                        </label>
+                        <label className="flex cursor-pointer items-center gap-1.5 text-xs text-slate-600">
+                          <input
+                            type="checkbox"
+                            checked={postSettings.showOutro}
+                            onChange={(e) => updatePostSettings({ showOutro: e.target.checked })}
+                            className="h-3.5 w-3.5 rounded accent-slate-900"
+                          />
+                          <span>আউটরো</span>
+                        </label>
+                      </div>
+                      <input
+                        id="outro-text-input"
+                        type="text"
+                        value={postSettings.outroText}
+                        onChange={(e) => updatePostSettings({ outroText: e.target.value })}
+                        placeholder="ভালো লাগলে লাইক, শেয়ার ও ফলো করুন!"
+                        className="min-h-[40px] w-full rounded-lg border border-slate-200 bg-slate-50/70 px-3 text-sm text-slate-900 focus:border-slate-400 focus:bg-white focus:outline-none"
+                      />
+                    </div>
+
+                    <div>
+                      <label
+                        htmlFor="channel-input"
+                        className="mb-1 block text-xs font-medium text-slate-700"
+                      >
+                        চ্যানেল বা পেজের নাম (ওয়াটারমার্ক)
+                      </label>
+                      <input
+                        id="channel-input"
+                        type="text"
+                        value={postSettings.channelName}
+                        onChange={(e) => updatePostSettings({ channelName: e.target.value })}
+                        placeholder="যেমন: বাংলা গল্পঘর"
+                        className="min-h-[40px] w-full rounded-lg border border-slate-200 bg-slate-50/70 px-3 text-sm text-slate-900 focus:border-slate-400 focus:bg-white focus:outline-none"
+                      />
+                    </div>
+
+                    <div className="border-t border-slate-100 pt-3">
+                      <label className="flex cursor-pointer items-center justify-between gap-2 text-xs font-medium text-slate-800">
+                        <span>শেষে ১-প্রশ্নের কুইজ কার্ড দেখাও</span>
+                        <input
+                          type="checkbox"
+                          checked={Boolean(postSettings.showQuiz)}
+                          onChange={(e) => updatePostSettings({ showQuiz: e.target.checked })}
+                          className="h-4 w-4 rounded accent-slate-900"
+                        />
+                      </label>
+                      {postSettings.showQuiz && (
+                        <div className="mt-2.5 flex flex-col gap-2">
+                          <input
+                            type="text"
+                            value={postSettings.quiz?.question ?? ''}
+                            onChange={(e) =>
+                              updatePostSettings({
+                                quiz: {
+                                  question: e.target.value,
+                                  options: postSettings.quiz?.options ?? ['', '', ''],
+                                  correctIndex: postSettings.quiz?.correctIndex ?? 0,
+                                },
+                              })
+                            }
+                            placeholder="প্রশ্ন: যেমন ভ্যাকসিন শরীরে কী তৈরি করে?"
+                            className="min-h-[38px] w-full rounded-lg border border-slate-200 bg-slate-50/70 px-3 text-xs text-slate-900 focus:border-slate-400 focus:bg-white focus:outline-none"
+                          />
+                          <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-3">
+                            {[0, 1, 2].map((oi) => (
+                              <div key={oi} className="flex items-center gap-1.5">
+                                <input
+                                  type="radio"
+                                  name="quiz-correct"
+                                  checked={(postSettings.quiz?.correctIndex ?? 0) === oi}
+                                  onChange={() =>
+                                    updatePostSettings({
+                                      quiz: {
+                                        question: postSettings.quiz?.question ?? '',
+                                        options: postSettings.quiz?.options ?? ['', '', ''],
+                                        correctIndex: oi,
+                                      },
+                                    })
+                                  }
+                                  title="সঠিক উত্তর"
+                                  className="accent-emerald-700"
+                                />
+                                <input
+                                  type="text"
+                                  value={postSettings.quiz?.options?.[oi] ?? ''}
+                                  onChange={(e) => {
+                                    const nextOpts = [
+                                      ...(postSettings.quiz?.options ?? ['', '', '']),
+                                    ];
+                                    nextOpts[oi] = e.target.value;
+                                    updatePostSettings({
+                                      quiz: {
+                                        question: postSettings.quiz?.question ?? '',
+                                        options: nextOpts,
+                                        correctIndex: postSettings.quiz?.correctIndex ?? 0,
+                                      },
+                                    });
+                                  }}
+                                  placeholder={`অপশন ${toBnDigits(oi + 1)}`}
+                                  className="min-h-[36px] w-full rounded-lg border border-slate-200 bg-slate-50/70 px-2.5 text-xs text-slate-900 focus:border-slate-400 focus:bg-white focus:outline-none"
+                                />
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </details>
+
+                <div className="flex items-center justify-between px-4 py-4 text-xs font-semibold sm:px-6">
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('voice')}
+                    className="flex items-center gap-1 text-slate-600 hover:text-slate-900"
+                  >
+                    <ArrowLeft className="h-3.5 w-3.5" />
+                    <span>কণ্ঠস্বর</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('scenes')}
+                    className="flex items-center gap-1 text-slate-900 hover:underline"
+                  >
+                    <span>পরবর্তী: দৃশ্য তালিকা</span>
+                    <ArrowRight className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* ============ TAB 4: SCENE-BY-SCENE TIMELINE ============ */}
+            {activeTab === 'scenes' && (
+              <div id="scene-list" className="flex flex-col p-4 sm:p-6">
+                <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
+                  <h2 className="text-sm font-semibold text-slate-900">
+                    দৃশ্য ও চরিত্র তালিকা ({toBnDigits(timelineLines.length)})
+                  </h2>
+                  <span className="text-xs text-slate-500">
+                    লাইনে ক্লিক করে প্রিভিউ দেখুন বা বদলান
+                  </span>
+                </div>
+
+                {timelineLines.length === 0 ? (
+                  <div className="flex flex-col items-center justify-center gap-3 rounded-xl border border-dashed border-slate-200 py-12 text-center">
+                    <p className="text-sm text-slate-500">এখনো কোনো গল্প লেখা হয়নি।</p>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('story')}
+                      className="rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800"
+                    >
+                      গল্প লিখতে ফিরে যান
+                    </button>
+                  </div>
+                ) : (
+                  <div className="studio-scroll max-h-[560px] divide-y divide-slate-100 overflow-y-auto pr-1">
+                    {timelineLines.map((line, idx) => {
+                      const metaParts = [
+                        `${formatBnTime(line.start)}–${formatBnTime(line.end)}`,
+                        SCENE_META_MAP[line.sceneId]?.name,
+                        CHARACTER_MAP[line.characterId]?.name,
+                        line.action && line.action !== 'none'
+                          ? ACTION_LABELS_BN[line.action]
+                          : '',
+                        line.emotion ? EMOTION_LABELS_BN[line.emotion] : '',
+                        line.speaker && line.speaker !== 'narrator'
+                          ? `কণ্ঠ: ${SPEAKER_LABELS_BN[line.speaker]}`
+                          : '',
+                        line.coCharacterId && CHARACTER_MAP[line.coCharacterId]
+                          ? `সহ: ${CHARACTER_MAP[line.coCharacterId].name} (${
+                              CO_ROLE_LABELS_BN[line.coCharacterRole ?? 'listen']
+                            })`
+                          : '',
+                        line.scriptCue ? `নির্দেশনা: ${line.scriptCue}` : '',
+                        line.stepLabel || '',
+                        line.keyTerm ? `পয়েন্ট: ${line.keyTerm}` : '',
+                        line.sfx && line.sfx !== 'none' && SFX_LABELS_BN[line.sfx]
+                          ? `SFX: ${SFX_LABELS_BN[line.sfx]}`
+                          : '',
+                        line.compare ? 'তুলনা কার্ড' : '',
+                        line.flowSteps && line.flowSteps.length >= 2 ? 'ফ্লো-চার্ট' : '',
+                        customImages[line.overrideKey] ? 'বাস্তব ছবি' : '',
+                        line.hasDialogue ? 'সংলাপ' : '',
+                      ].filter(Boolean);
+
+                      return (
+                        <div key={`${line.overrideKey}-${idx}`} className="flex flex-col gap-2.5 py-3.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setActiveLineJump({ lineIndex: idx, nonce: Date.now() });
+                              previewSectionRef.current?.scrollIntoView({
+                                behavior: 'smooth',
+                                block: 'nearest',
+                              });
+                            }}
+                            className="flex items-start gap-2.5 text-left transition-opacity hover:opacity-80"
+                          >
+                            <span className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-slate-900 text-[11px] font-semibold text-white tabular-nums">
+                              {toBnDigits(idx + 1)}
+                            </span>
+                            <div className="min-w-0 flex-1">
+                              <p className="text-sm font-medium leading-relaxed text-slate-900">
+                                {line.text}
+                              </p>
+                              <p className="mt-1 text-xs leading-relaxed text-slate-500 tabular-nums">
+                                {metaParts.join(' · ')}
+                              </p>
+                            </div>
+                          </button>
+
+                          <div className="grid grid-cols-2 gap-1.5 pl-8">
+                            <select
+                              aria-label={`দৃশ্য ${toBnDigits(idx + 1)} পরিবর্তন করুন`}
+                              value={line.sceneId}
+                              onChange={(e) =>
+                                handleSceneOverride(
+                                  line.overrideKey,
+                                  idx,
+                                  e.target.value as SceneId
+                                )
+                              }
+                              className="min-h-[34px] w-full rounded-lg border border-slate-200 bg-slate-50 px-2 text-xs font-medium text-slate-800 focus:border-slate-400 focus:bg-white focus:outline-none"
+                            >
+                              {SCENE_CATALOG.map((scene) => (
+                                <option key={scene.id} value={scene.id}>
+                                  {scene.name}
+                                </option>
+                              ))}
+                            </select>
+
+                            <select
+                              aria-label={`চরিত্র ${toBnDigits(idx + 1)} পরিবর্তন করুন`}
+                              value={line.characterId}
+                              onChange={(e) =>
+                                handleLineCharacterOverride(
+                                  line.overrideKey,
+                                  idx,
+                                  e.target.value as CharacterId
+                                )
+                              }
+                              className="min-h-[34px] w-full rounded-lg border border-slate-200 bg-slate-50 px-2 text-xs font-medium text-slate-800 focus:border-slate-400 focus:bg-white focus:outline-none"
+                            >
+                              {CHARACTERS.map((char) => (
+                                <option key={char.id} value={char.id}>
+                                  {char.name}
+                                </option>
+                              ))}
+                            </select>
+
+                            <select
+                              aria-label={`কাজ ${toBnDigits(idx + 1)} পরিবর্তন করুন`}
+                              value={actionOverrides[line.overrideKey] ?? line.action ?? 'none'}
+                              onChange={(e) => {
+                                setActionOverrides((prev) => ({
+                                  ...prev,
+                                  [line.overrideKey]: e.target.value as ActionId,
+                                }));
+                                invalidateExport();
+                              }}
+                              className="min-h-[34px] w-full rounded-lg border border-slate-200 bg-slate-50 px-2 text-xs font-medium text-slate-800 focus:border-slate-400 focus:bg-white focus:outline-none"
+                            >
+                              <option value="none">কাজ: স্বাভাবিক</option>
+                              {(Object.keys(ACTION_LABELS_BN) as ActionId[])
+                                .filter((id) => id !== 'none')
+                                .map((id) => (
+                                  <option key={id} value={id}>
+                                    কাজ: {ACTION_LABELS_BN[id]}
+                                  </option>
+                                ))}
+                            </select>
+
+                            <div className="flex items-center gap-1.5">
+                              <select
+                                aria-label={`সহকারী ${toBnDigits(idx + 1)} পরিবর্তন করুন`}
+                                value={
+                                  coCharOverrides[line.overrideKey] ?? line.coCharacterId ?? 'none'
+                                }
+                                onChange={(e) => {
+                                  setCoCharOverrides((prev) => ({
+                                    ...prev,
+                                    [line.overrideKey]: e.target.value as CharacterId | 'none',
+                                  }));
+                                  invalidateExport();
+                                }}
+                                className="min-h-[34px] min-w-0 flex-1 rounded-lg border border-slate-200 bg-slate-50 px-2 text-xs font-medium text-slate-800 focus:border-slate-400 focus:bg-white focus:outline-none"
+                              >
+                                <option value="none">সহকারী: নেই</option>
+                                {CHARACTERS.filter((c) => c.id !== line.characterId).map((char) => (
+                                  <option key={char.id} value={char.id}>
+                                    সহ: {char.name}
+                                  </option>
+                                ))}
+                              </select>
+
+                              {customImages[line.overrideKey] ? (
+                                <button
+                                  type="button"
+                                  onClick={() => handleRemoveCustomPhoto(line.overrideKey)}
+                                  title="ছবি সরান"
+                                  className="flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-lg border border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100"
+                                >
+                                  <X className="h-3.5 w-3.5" />
+                                </button>
+                              ) : (
+                                <label
+                                  title="নিজের ছবি যোগ করুন"
+                                  className="flex h-[34px] w-[34px] shrink-0 cursor-pointer items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:border-slate-400 hover:text-slate-900"
+                                >
+                                  <ImageIcon className="h-3.5 w-3.5" />
+                                  <input
+                                    type="file"
+                                    accept="image/*"
+                                    className="hidden"
+                                    onChange={(e) => {
+                                      handleCustomPhotoUpload(
+                                        line.overrideKey,
+                                        e.target.files?.[0]
+                                      );
+                                      e.target.value = '';
+                                    }}
+                                  />
+                                </label>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
                   </div>
                 )}
 
-                {/* Standalone Unlimited-Length Offline Background Music Downloader */}
-                <div className="mt-1 flex flex-col gap-2 rounded-xl border border-indigo-200 bg-indigo-50/70 p-3 sm:flex-row sm:items-center sm:justify-between">
-                  <div className="min-w-0">
-                    <p className="text-xs font-bold text-indigo-950">
-                      আলাদা ব্যাকগ্রাউন্ড মিউজিক ডাউনলোড (WAV · অফলাইন)
-                    </p>
-                    <p className="text-[11px] text-indigo-800">
-                      যেকোনো দৈর্ঘ্যের মিউজিক ব্রাউজারেই তৈরি হবে — ইন্টারনেট বা সার্ভার ছাড়াই!
-                    </p>
-                  </div>
-                  <div className="flex shrink-0 items-center gap-2">
-                    <select
-                      aria-label="মিউজিকের দৈর্ঘ্য"
-                      value={bgmDownloadDur}
-                      onChange={(e) => setBgmDownloadDur(Number(e.target.value))}
-                      className="min-h-[38px] rounded-lg border border-indigo-200 bg-white px-2 text-xs font-bold text-slate-800 focus:outline-none"
-                    >
-                      <option value={60}>১ মিনিট</option>
-                      <option value={180}>৩ মিনিট</option>
-                      <option value={300}>৫ মিনিট</option>
-                      <option value={600}>১০ মিনিট</option>
-                      <option value={1200}>২০ মিনিট</option>
-                      <option value={0}>ভিডিওর সমান</option>
-                    </select>
-                    <button
-                      type="button"
-                      onClick={() => handleDownloadBgm(bgmDownloadDur)}
-                      disabled={isRenderingBgm}
-                      className="flex min-h-[38px] items-center gap-1.5 rounded-lg bg-indigo-700 px-3 text-xs font-bold text-white shadow-sm transition-colors hover:bg-indigo-800 disabled:opacity-50 whitespace-nowrap"
-                    >
-                      {isRenderingBgm ? (
-                        <RefreshCw className="h-3.5 w-3.5 animate-spin" />
-                      ) : (
-                        <Download className="h-3.5 w-3.5" />
-                      )}
-                      <span>মিউজিক ডাউনলোড</span>
-                    </button>
-                  </div>
-                </div>
-              </div>
-
-              {/* Intro / Viral Hook / SFX / Subtitle Style / Outro / Watermark */}
-              <div className="mb-4 grid grid-cols-1 gap-2.5 rounded-xl bg-slate-50/90 p-3.5 sm:grid-cols-2">
-                <label className="flex cursor-pointer items-center justify-between gap-2 text-xs font-bold text-slate-800">
-                  <span>বাস্তব সাউন্ড ইফেক্ট (SFX)</span>
-                  <input
-                    type="checkbox"
-                    checked={postSettings.sfxEnabled}
-                    onChange={(e) => updatePostSettings({ sfxEnabled: e.target.checked })}
-                    className="h-4.5 w-4.5 rounded"
-                    style={{ accentColor: activeTheme.uiPrimary }}
-                  />
-                </label>
-
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-bold text-slate-800">সাবটাইটেল স্টাইল</span>
-                  <select
-                    value={postSettings.subtitleStyle}
-                    onChange={(e) =>
-                      updatePostSettings({
-                        subtitleStyle: e.target.value as PostSettings['subtitleStyle'],
-                      })
-                    }
-                    className="min-h-[36px] rounded-lg border border-slate-200 bg-white px-2 text-xs font-semibold text-slate-800 focus:outline-none"
-                  >
-                    <option value="viral_pop">ভাইরাল পপ-আপ শব্দ</option>
-                    <option value="classic">ক্লাসিক কারাওকে</option>
-                  </select>
-                </div>
-              </div>
-
-              <div className="flex flex-col gap-3.5">
-                <div>
-                  <label htmlFor="hook-input" className="mb-1.5 block text-xs font-bold text-slate-800">
-                    প্রথম ৩ সেকেন্ডের হুক লাইন (Facebook / YouTube Reels)
-                  </label>
-                  <input
-                    id="hook-input"
-                    type="text"
-                    value={postSettings.hookText}
-                    onChange={(e) => updatePostSettings({ hookText: e.target.value })}
-                    placeholder="যেমন: জানেন কি ভ্যাকসিন শরীরে কীভাবে কাজ করে?"
-                    className="min-h-[44px] w-full rounded-xl border border-amber-300 bg-amber-50/40 px-3 text-sm text-slate-900 focus:border-amber-500 focus:bg-white focus:outline-none"
-                  />
-                </div>
-
-                <div>
-                  <div className="mb-1.5 flex items-center justify-between gap-2">
-                    <label htmlFor="story-title-input" className="text-xs font-bold text-slate-800">
-                      গল্পের শিরোনাম (ইন্ট্রো কার্ড ও থাম্বনেইল)
-                    </label>
-                    <label className="flex cursor-pointer items-center gap-1.5 text-xs font-medium text-slate-600">
-                      <input
-                        type="checkbox"
-                        checked={postSettings.showIntro}
-                        onChange={(e) => updatePostSettings({ showIntro: e.target.checked })}
-                        style={{ accentColor: activeTheme.uiPrimary }}
-                      />
-                      <span>ইন্ট্রো দেখাও</span>
-                    </label>
-                  </div>
-                  <input
-                    id="story-title-input"
-                    type="text"
-                    value={postSettings.title}
-                    onChange={(e) => updatePostSettings({ title: e.target.value })}
-                    placeholder="যেমন: গ্রামের ছোট্ট স্বপ্ন"
-                    className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-slate-50/60 px-3 text-sm text-slate-900 focus:border-amber-500 focus:bg-white focus:outline-none"
-                  />
-                </div>
-
-                <div>
-                  <div className="mb-1.5 flex items-center justify-between gap-2">
-                    <label htmlFor="outro-text-input" className="text-xs font-bold text-slate-800">
-                      সমাপ্তি বার্তা (আউটরো কার্ড)
-                    </label>
-                    <label className="flex cursor-pointer items-center gap-1.5 text-xs font-medium text-slate-600">
-                      <input
-                        type="checkbox"
-                        checked={postSettings.showOutro}
-                        onChange={(e) => updatePostSettings({ showOutro: e.target.checked })}
-                        style={{ accentColor: activeTheme.uiPrimary }}
-                      />
-                      <span>আউটরো দেখাও</span>
-                    </label>
-                  </div>
-                  <input
-                    id="outro-text-input"
-                    type="text"
-                    value={postSettings.outroText}
-                    onChange={(e) => updatePostSettings({ outroText: e.target.value })}
-                    placeholder="ভালো লাগলে লাইক, শেয়ার ও ফলো করুন!"
-                    className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-slate-50/60 px-3 text-sm text-slate-900 focus:border-amber-500 focus:bg-white focus:outline-none"
-                  />
-                </div>
-
-                <div>
-                  <label htmlFor="channel-input" className="mb-1.5 block text-xs font-bold text-slate-800">
-                    চ্যানেল বা পেজের নাম (ওয়াটারমার্ক — ঐচ্ছিক)
-                  </label>
-                  <input
-                    id="channel-input"
-                    type="text"
-                    value={postSettings.channelName}
-                    onChange={(e) => updatePostSettings({ channelName: e.target.value })}
-                    placeholder="যেমন: বাংলা গল্পঘর"
-                    className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-slate-50/60 px-3 text-sm text-slate-900 focus:border-amber-500 focus:bg-white focus:outline-none"
-                  />
-                </div>
-
-                {/* Optional Interactive 1-Question Quiz End-Card */}
-                <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-3">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-bold text-amber-900">
-                      শেষে ১-প্রশ্নের কুইজ কার্ড (কমেন্ট বাড়াতে)
-                    </span>
-                    <label className="flex cursor-pointer items-center gap-1.5 text-xs font-semibold text-amber-900">
-                      <input
-                        type="checkbox"
-                        checked={Boolean(postSettings.showQuiz)}
-                        onChange={(e) => updatePostSettings({ showQuiz: e.target.checked })}
-                        style={{ accentColor: activeTheme.uiPrimary }}
-                      />
-                      <span>কুইজ দেখাও</span>
-                    </label>
-                  </div>
-                  {postSettings.showQuiz && (
-                    <div className="mt-2.5 space-y-2">
-                      <input
-                        type="text"
-                        value={postSettings.quiz?.question ?? ''}
-                        onChange={(e) =>
-                          updatePostSettings({
-                            quiz: {
-                              question: e.target.value,
-                              options: postSettings.quiz?.options ?? ['', '', ''],
-                              correctIndex: postSettings.quiz?.correctIndex ?? 0,
-                            },
-                          })
-                        }
-                        placeholder="প্রশ্ন: যেমন ভ্যাকসিন শরীরে কী তৈরি করে?"
-                        className="min-h-[40px] w-full rounded-lg border border-amber-200 bg-white px-3 text-xs text-slate-900 focus:border-amber-500 focus:outline-none"
-                      />
-                      <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-3">
-                        {[0, 1, 2].map((oi) => (
-                          <div key={oi} className="flex items-center gap-1.5">
-                            <input
-                              type="radio"
-                              name="quiz-correct"
-                              checked={(postSettings.quiz?.correctIndex ?? 0) === oi}
-                              onChange={() =>
-                                updatePostSettings({
-                                  quiz: {
-                                    question: postSettings.quiz?.question ?? '',
-                                    options: postSettings.quiz?.options ?? ['', '', ''],
-                                    correctIndex: oi,
-                                  },
-                                })
-                              }
-                              title="সঠিক উত্তর"
-                              style={{ accentColor: '#16a34a' }}
-                            />
-                            <input
-                              type="text"
-                              value={postSettings.quiz?.options?.[oi] ?? ''}
-                              onChange={(e) => {
-                                const nextOpts = [
-                                  ...(postSettings.quiz?.options ?? ['', '', '']),
-                                ];
-                                nextOpts[oi] = e.target.value;
-                                updatePostSettings({
-                                  quiz: {
-                                    question: postSettings.quiz?.question ?? '',
-                                    options: nextOpts,
-                                    correctIndex: postSettings.quiz?.correctIndex ?? 0,
-                                  },
-                                });
-                              }}
-                              placeholder={`অপশন ${toBnDigits(oi + 1)}`}
-                              className="min-h-[36px] w-full rounded-lg border border-amber-200 bg-white px-2.5 text-xs text-slate-900 focus:border-amber-500 focus:outline-none"
-                            />
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-                </div>
-              </div>
-            </section>
-
-            {/* Step 4: Size, Default Character & Color Theme */}
-            <section
-              id="style-picker"
-              className="rounded-2xl border border-slate-200/90 bg-white p-4 shadow-sm sm:p-5"
-            >
-              <div className="mb-5">
-                <h2 className="mb-2.5 text-base font-bold text-slate-900 sm:text-lg">
-                  ৪. ভিডিওর মাপ, চরিত্র ও থিম
-                </h2>
-                <div className="grid grid-cols-2 gap-2.5">
+                <div className="mt-4 flex items-center justify-between border-t border-slate-100 pt-4 text-xs font-semibold">
                   <button
                     type="button"
-                    onClick={() => handleAspectRatioChange('16:9')}
-                    className={`flex min-h-[56px] items-center justify-center gap-2.5 rounded-xl border-2 px-3 py-2.5 text-sm font-bold transition-all active:scale-[0.98] ${
-                      aspectRatio === '16:9'
-                        ? 'text-slate-900 shadow-sm'
-                        : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300'
-                    }`}
-                    style={
-                      aspectRatio === '16:9'
-                        ? {
-                            borderColor: activeTheme.uiPrimary,
-                            backgroundColor: activeTheme.uiAccentSoft,
-                          }
-                        : undefined
-                    }
+                    onClick={() => setActiveTab('style')}
+                    className="flex items-center gap-1 text-slate-600 hover:text-slate-900"
                   >
-                    <MonitorPlay className="h-5 w-5 shrink-0" />
-                    <div className="text-left leading-tight">
-                      <div className="whitespace-nowrap">১৬:৯</div>
-                      <div className="text-[11px] font-medium opacity-75 tabular-nums">
-                        ১২৮০×৭২০
-                      </div>
-                    </div>
+                    <ArrowLeft className="h-3.5 w-3.5" />
+                    <span>সাজসজ্জা</span>
                   </button>
-
                   <button
                     type="button"
-                    onClick={() => handleAspectRatioChange('9:16')}
-                    className={`flex min-h-[56px] items-center justify-center gap-2.5 rounded-xl border-2 px-3 py-2.5 text-sm font-bold transition-all active:scale-[0.98] ${
-                      aspectRatio === '9:16'
-                        ? 'text-slate-900 shadow-sm'
-                        : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300'
-                    }`}
-                    style={
-                      aspectRatio === '9:16'
-                        ? {
-                            borderColor: activeTheme.uiPrimary,
-                            backgroundColor: activeTheme.uiAccentSoft,
-                          }
-                        : undefined
-                    }
+                    onClick={handleExportClick}
+                    disabled={timelineLines.length === 0 || isExporting}
+                    className="flex items-center gap-1 text-slate-900 hover:underline disabled:opacity-45"
                   >
-                    <Smartphone className="h-5 w-5 shrink-0" />
-                    <div className="text-left leading-tight">
-                      <div className="whitespace-nowrap">৯:১৬</div>
-                      <div className="text-[11px] font-medium opacity-75 tabular-nums">
-                        ৭২০×১২৮০
-                      </div>
-                    </div>
+                    <span>ভিডিও তৈরি করুন</span>
+                    <ArrowRight className="h-3.5 w-3.5" />
                   </button>
                 </div>
               </div>
+            )}
+          </section>
 
-              <div className="mb-5">
-                <h3 className="mb-1 text-sm font-bold text-slate-800">
-                  মূল চরিত্র বাছাই করুন
-                </h3>
-                <p className="mb-2.5 text-xs text-slate-500">
-                  গল্প অনুযায়ী মিনা, দাদু, রাফি বা ডাঃ কান্ত (DVM) নিজেই বদলে যাবে
-                </p>
-                <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
-                  {CHARACTERS.map((char) => {
-                    const isSelected = char.id === characterId;
-                    return (
-                      <button
-                        key={char.id}
-                        type="button"
-                        onClick={() => handleCharacterChange(char.id)}
-                        className={`flex min-h-[104px] flex-col items-center justify-center gap-1 rounded-xl border-2 p-2 text-center transition-all active:scale-[0.97] ${
-                          isSelected
-                            ? 'shadow-sm'
-                            : 'border-slate-200 bg-white hover:border-slate-300'
-                        }`}
-                        style={
-                          isSelected
-                            ? {
-                                borderColor: activeTheme.uiPrimary,
-                                backgroundColor: activeTheme.uiAccentSoft,
-                              }
-                            : undefined
-                        }
-                      >
-                        <CharacterThumbnail
-                          character={char}
-                          bgColor={isSelected ? '#ffffff' : activeTheme.uiBg}
-                          outlineColor={activeTheme.outline}
-                          selected={isSelected}
-                        />
-                        <span className="text-sm font-bold text-slate-900 whitespace-nowrap">
-                          {char.name}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <div>
-                <h3 className="mb-2.5 text-sm font-bold text-slate-800">
-                  রঙের থিম বেছে নিন
-                </h3>
-                <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
-                  {THEMES.map((th) => {
-                    const isSelected = th.id === themeId;
-                    return (
-                      <button
-                        key={th.id}
-                        type="button"
-                        onClick={() => handleThemeChange(th.id)}
-                        className={`flex min-h-[64px] flex-col items-start justify-between rounded-xl border-2 p-2.5 text-left transition-all active:scale-[0.97] ${
-                          isSelected
-                            ? 'shadow-sm'
-                            : 'border-slate-200 bg-white hover:border-slate-300'
-                        }`}
-                        style={
-                          isSelected
-                            ? { borderColor: th.uiPrimary, backgroundColor: th.uiAccentSoft }
-                            : undefined
-                        }
-                      >
-                        <div className="flex w-full gap-1 overflow-hidden rounded-md">
-                          <span className="h-3.5 flex-1" style={{ backgroundColor: th.skyTop }} />
-                          <span className="h-3.5 flex-1" style={{ backgroundColor: th.sun }} />
-                          <span className="h-3.5 flex-1" style={{ backgroundColor: th.grass }} />
-                          <span className="h-3.5 flex-1" style={{ backgroundColor: th.uiPrimary }} />
-                        </div>
-                        <span className="mt-1.5 text-xs font-bold text-slate-900 whitespace-nowrap">
-                          {th.name}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            </section>
-          </div>
-
-          {/* RIGHT COLUMN: Sticky Preview, Export & Extras */}
-          <div className="flex flex-col gap-5 lg:sticky lg:top-20 lg:col-span-6">
+          {/* RIGHT: Sticky Live Monitor & Export Dock */}
+          <aside className="lg:sticky lg:top-[76px] lg:col-span-6">
             <section
               ref={previewSectionRef}
-              className="scroll-mt-20 rounded-2xl border border-slate-200/90 bg-white p-4 shadow-sm sm:p-5"
+              className="scroll-mt-20 rounded-2xl border border-slate-200 bg-white p-4 sm:p-5"
             >
               <div className="mb-3 flex items-center justify-between gap-2">
-                <h2 className="text-base font-bold text-slate-900 sm:text-lg">
-                  লাইভ প্রিভিউ
-                </h2>
-                <span className="text-xs font-medium text-slate-500 tabular-nums">
-                  {aspectRatio === '16:9' ? '১২৮০×৭২০' : '৭২০×১২৮০'} · {toBnDigits(30)} এফপিএস
+                <h2 className="text-sm font-semibold text-slate-900">লাইভ প্রিভিউ</h2>
+                <span className="text-xs text-slate-500 tabular-nums">
+                  {aspectRatio === '16:9' ? '১২৮০×৭২০' : '৭২০×১২৮০'} · ৩০ এফপিএস
                 </span>
               </div>
 
@@ -2561,12 +2884,12 @@ export default function App() {
 
               {/* Smart Episode Picker for long videos (> 4 min) */}
               {exportSegments.length > 1 && (
-                <div className="mt-3 rounded-xl border border-slate-200 bg-slate-50 p-3">
+                <div className="mt-4 border-t border-slate-100 pt-3">
                   <label
                     htmlFor="segment-select"
-                    className="mb-1.5 block text-xs font-bold text-slate-800"
+                    className="mb-1.5 block text-xs font-medium text-slate-700"
                   >
-                    বড় ভিডিওর জন্য পর্ব বেছে নিন (ফোনে নিরাপদ এক্সপোর্ট)
+                    দীর্ঘ ভিডিওর জন্য পর্ব বেছে নিন
                   </label>
                   <select
                     id="segment-select"
@@ -2576,7 +2899,7 @@ export default function App() {
                       invalidateExport();
                     }}
                     disabled={isExporting}
-                    className="min-h-[42px] w-full rounded-xl border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-800 focus:outline-none"
+                    className="min-h-[38px] w-full rounded-lg border border-slate-200 bg-slate-50 px-3 text-xs font-medium text-slate-800 focus:outline-none"
                   >
                     {exportSegments.map((seg) => (
                       <option key={seg.id} value={seg.id}>
@@ -2587,136 +2910,106 @@ export default function App() {
                 </div>
               )}
 
-              {/* Primary Actions */}
-              <div className="mt-4 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                <button
-                  type="button"
-                  onClick={handlePreviewClick}
-                  disabled={timelineLines.length === 0 || isExporting}
-                  className="flex min-h-[48px] items-center justify-center gap-2 rounded-xl border-2 border-slate-300 bg-white px-4 text-sm font-bold text-slate-800 transition-all hover:bg-slate-50 active:scale-[0.98] disabled:opacity-45 whitespace-nowrap"
-                >
-                  <Play className="h-4.5 w-4.5 fill-current" />
-                  <span>প্রিভিউ</span>
-                </button>
+              {/* Export Actions */}
+              <div className="mt-4 flex flex-col gap-2 border-t border-slate-100 pt-4">
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <button
+                    type="button"
+                    onClick={handleExportClick}
+                    disabled={timelineLines.length === 0 || isExporting}
+                    className="flex min-h-[44px] items-center justify-center gap-2 rounded-lg px-4 text-sm font-semibold text-white transition-colors hover:opacity-95 active:scale-[0.99] disabled:opacity-45 whitespace-nowrap sm:col-span-2"
+                    style={{ backgroundColor: activeTheme.uiPrimary }}
+                  >
+                    <Film className="h-4 w-4 shrink-0" />
+                    <span>ভিডিও তৈরি ও ডাউনলোড</span>
+                  </button>
 
-                <button
-                  type="button"
-                  onClick={handleExportClick}
-                  disabled={timelineLines.length === 0 || isExporting}
-                  className="flex min-h-[48px] items-center justify-center gap-2 rounded-xl px-4 text-sm font-bold text-white shadow-md transition-all active:scale-[0.98] disabled:opacity-55 whitespace-nowrap"
-                  style={{
-                    background: `linear-gradient(135deg, ${activeTheme.uiGradientFrom}, ${activeTheme.uiGradientTo})`,
-                  }}
-                >
-                  <Film className="h-4.5 w-4.5 shrink-0" />
-                  <span>ভিডিও তৈরি ও ডাউনলোড</span>
-                </button>
-              </div>
+                  <button
+                    type="button"
+                    onClick={handleThumbnailDownload}
+                    disabled={timelineLines.length === 0 || isExporting}
+                    className="flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-45"
+                  >
+                    <ImageIcon className="h-3.5 w-3.5 shrink-0" />
+                    <span>থাম্বনেইল (PNG)</span>
+                  </button>
 
-              {/* 1-Click Post Extras: Thumbnail PNG & SRT Subtitle */}
-              <div className="mt-2.5 grid grid-cols-2 gap-2.5">
-                <button
-                  type="button"
-                  onClick={handleThumbnailDownload}
-                  disabled={timelineLines.length === 0 || isExporting}
-                  className="flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs font-bold text-slate-700 transition-colors hover:bg-slate-100 disabled:opacity-45"
-                >
-                  <ImageIcon className="h-4 w-4 shrink-0" />
-                  <span className="truncate">থাম্বনেইল (PNG)</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={handleSrtDownload}
-                  disabled={timelineLines.length === 0 || isExporting}
-                  className="flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs font-bold text-slate-700 transition-colors hover:bg-slate-100 disabled:opacity-45"
-                >
-                  <FileText className="h-4 w-4 shrink-0" />
-                  <span className="truncate">সাবটাইটেল (SRT)</span>
-                </button>
-              </div>
-
-              {/* Background-Resilient Export Notice */}
-              <div
-                className={`mt-3 flex items-start gap-2 rounded-xl px-3.5 py-2.5 text-xs font-semibold leading-relaxed sm:text-[13px] ${
-                  isExporting
-                    ? 'border border-amber-300 bg-amber-100 text-amber-950'
-                    : 'bg-sky-50 text-sky-900'
-                }`}
-              >
-                <AlertTriangle
-                  className={`mt-0.5 h-4 w-4 shrink-0 ${
-                    isExporting ? 'text-amber-600' : 'text-sky-600'
-                  }`}
-                />
-                <span>
-                  ব্যাকগ্রাউন্ড সুরক্ষা চালু আছে — অন্য ট্যাবে গেলেও বা স্ক্রিন লক হলে বেশিরভাগ ফোনে কাজ চলবে (তবে দীর্ঘ ভিডিওতে iOS Safari স্ক্রিন বন্ধ করলে থেমে যেতে পারে)।
-                </span>
-              </div>
-
-              {/* Real-time Export Progress Bar */}
-              {isExporting && (
-                <div className="mt-4 flex flex-col gap-2.5 rounded-xl border border-slate-200 bg-slate-50 p-4">
-                  <div className="flex items-center justify-between gap-2 text-sm font-bold text-slate-900">
-                    <span>ভিডিও তৈরি হচ্ছে...</span>
-                    <span className="tabular-nums">
-                      {toBnDigits(Math.round(exportProgress))}%
-                    </span>
-                  </div>
-
-                  <div className="h-3 w-full overflow-hidden rounded-full bg-slate-200">
-                    <div
-                      className="h-full rounded-full transition-all duration-150"
-                      style={{
-                        width: `${Math.min(100, Math.max(2, exportProgress))}%`,
-                        backgroundColor: activeTheme.uiPrimary,
-                      }}
-                    />
-                  </div>
-
-                  <div className="flex items-center justify-between text-xs text-slate-600 tabular-nums">
-                    <span>
-                      {formatBnTime(exportElapsed)} / {formatBnTime(exportTargetDuration)}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={handleCancelExport}
-                      className="min-h-[36px] rounded-lg px-2.5 font-semibold text-rose-600 hover:bg-rose-50"
-                    >
-                      বাতিল করুন
-                    </button>
-                  </div>
+                  <button
+                    type="button"
+                    onClick={handleSrtDownload}
+                    disabled={timelineLines.length === 0 || isExporting}
+                    className="flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-45"
+                  >
+                    <FileText className="h-3.5 w-3.5 shrink-0" />
+                    <span>সাবটাইটেল (SRT)</span>
+                  </button>
                 </div>
-              )}
 
-              {/* Finished Export Preview & Download */}
+                {isExporting ? (
+                  <div className="mt-1 flex flex-col gap-2 rounded-xl border border-amber-200 bg-amber-50 p-3.5">
+                    <div className="flex items-center justify-between gap-2 text-xs font-semibold text-amber-950">
+                      <span>ভিডিও তৈরি হচ্ছে... (ট্যাব বন্ধ করবেন না)</span>
+                      <span className="tabular-nums">
+                        {toBnDigits(Math.round(exportProgress))}%
+                      </span>
+                    </div>
+                    <div className="h-2 w-full overflow-hidden rounded-full bg-amber-200/70">
+                      <div
+                        className="h-full rounded-full transition-all duration-150"
+                        style={{
+                          width: `${Math.min(100, Math.max(2, exportProgress))}%`,
+                          backgroundColor: activeTheme.uiPrimary,
+                        }}
+                      />
+                    </div>
+                    <div className="flex items-center justify-between text-xs text-amber-900 tabular-nums">
+                      <span>
+                        {formatBnTime(exportElapsed)} / {formatBnTime(exportTargetDuration)}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={handleCancelExport}
+                        className="font-semibold text-rose-700 hover:underline"
+                      >
+                        বাতিল
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <p className="pt-1 text-center text-[11px] text-slate-500">
+                    ব্যাকগ্রাউন্ড সুরক্ষা চালু আছে · দীর্ঘ ভিডিওতে স্ক্রিন চালু রাখলে দ্রুত সম্পন্ন হবে।
+                  </p>
+                )}
+              </div>
+
+              {/* Finished Export Video & Download */}
               {exportResult && !isExporting && (
                 <div
                   ref={exportResultRef}
-                  className="mt-5 flex flex-col gap-3 rounded-2xl border border-emerald-200 bg-emerald-50/70 p-4"
+                  className="mt-4 flex flex-col gap-3 rounded-xl border border-emerald-200 bg-emerald-50/70 p-4"
                 >
-                  <div className="flex items-center gap-2 text-sm font-bold text-emerald-900">
-                    <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-600" />
+                  <div className="flex items-center gap-2 text-sm font-semibold text-emerald-900">
+                    <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-700" />
                     <span>
                       {exportResult.hasVoice
-                        ? 'কণ্ঠস্বরসহ ভিডিও তৈরি সম্পন্ন হয়েছে!'
+                        ? 'কণ্ঠস্বরসহ ভিডিও তৈরি সম্পন্ন'
                         : exportResult.hasBgm
-                        ? 'আবহসংগীতসহ ভিডিও তৈরি সম্পন্ন হয়েছে!'
-                        : 'আপনার ভিডিও তৈরি সম্পন্ন হয়েছে!'}
+                        ? 'আবহসংগীতসহ ভিডিও তৈরি সম্পন্ন'
+                        : 'ভিডিও তৈরি সম্পন্ন'}
                     </span>
                   </div>
 
                   {!exportResult.hasAudio && (
-                    <p className="text-xs font-medium text-amber-800">
+                    <p className="text-xs text-amber-800">
                       {audioBuffer
-                        ? 'সতর্কতা: আপনার ব্রাউজার অডিও ট্র্যাক রেকর্ড করতে পারেনি। অনুগ্রহ করে Google Chrome ব্যবহার করে আবার চেষ্টা করুন।'
-                        : 'দ্রষ্টব্য: কোনো কণ্ঠস্বর বা আবহসংগীত চালু ছিল না, তাই এটি নীরব ভিডিও হিসেবে তৈরি হয়েছে।'}
+                        ? 'অডিও ট্র্যাক যুক্ত করা যায়নি — Google Chrome ব্যবহার করে আবার চেষ্টা করুন।'
+                        : 'কণ্ঠস্বর বা আবহসংগীত চালু ছিল না, তাই এটি নীরব ভিডিও হিসেবে তৈরি হয়েছে।'}
                     </p>
                   )}
 
                   <div
-                    className={`mx-auto w-full overflow-hidden rounded-xl bg-black ${
-                      aspectRatio === '9:16' ? 'max-w-[260px]' : ''
+                    className={`mx-auto w-full overflow-hidden rounded-lg bg-black ${
+                      aspectRatio === '9:16' ? 'max-w-[240px]' : ''
                     }`}
                   >
                     <video
@@ -2727,270 +3020,45 @@ export default function App() {
                     />
                   </div>
 
-                  <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                  <div className="flex flex-col gap-2 sm:flex-row">
                     <a
                       href={exportResult.url}
                       download={downloadFileName}
-                      className="flex min-h-[48px] flex-1 items-center justify-center gap-2 rounded-xl bg-emerald-600 px-5 text-sm font-bold text-white shadow-sm transition-transform hover:bg-emerald-700 active:scale-[0.98]"
+                      className="flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-lg bg-emerald-700 px-4 text-sm font-semibold text-white transition-colors hover:bg-emerald-800 active:scale-[0.99]"
                     >
-                      <Download className="h-5 w-5" />
+                      <Download className="h-4 w-4 shrink-0" />
                       <span>
-                        ডাউনলোড ({exportResult.extension === 'mp4' ? 'এমপি৪' : 'ওয়েবএম'})
+                        ডাউনলোড ({exportResult.extension === 'mp4' ? 'MP4' : 'WebM'})
                       </span>
                     </a>
                     {canShareVideo && (
                       <button
                         type="button"
                         onClick={handleShareVideo}
-                        className="flex min-h-[48px] items-center justify-center gap-2 rounded-xl border border-emerald-300 bg-white px-4 text-sm font-bold text-emerald-800 shadow-sm transition-colors hover:bg-emerald-50 active:scale-[0.98]"
+                        className="flex min-h-[44px] items-center justify-center gap-2 rounded-lg border border-emerald-400 bg-white px-4 text-sm font-semibold text-emerald-900 transition-colors hover:bg-emerald-50"
                       >
-                        <Share2 className="h-4.5 w-4.5" />
+                        <Share2 className="h-4 w-4 shrink-0" />
                         <span>শেয়ার</span>
                       </button>
                     )}
                   </div>
-                  <span className="text-center text-xs text-slate-600 tabular-nums sm:text-left">
-                    আকার: {toBnDigits((exportResult.blob.size / (1024 * 1024)).toFixed(1))} মেগাবাইট
+
+                  <p className="text-center text-xs text-slate-600 tabular-nums sm:text-left">
+                    {toBnDigits((exportResult.blob.size / (1024 * 1024)).toFixed(1))} MB
                     {exportResult.hasVoice ? ' · কণ্ঠস্বর' : ''}
                     {exportResult.hasBgm ? ' · আবহসংগীত' : ''}
                     {!exportResult.hasAudio ? ' · নীরব ভিডিও' : ''}
                     {exportResult.segmentLabel ? ` · ${exportResult.segmentLabel}` : ''}
-                  </span>
+                  </p>
                 </div>
               )}
             </section>
-          </div>
+          </aside>
         </div>
-
-        {/* Scene-by-Scene Timeline with Per-Line Scene AND Character Selectors */}
-        {timelineLines.length > 0 && (
-          <section
-            id="scene-list"
-            className="mt-8 scroll-mt-20 rounded-2xl border border-slate-200/90 bg-white p-4 shadow-sm sm:p-6"
-          >
-            <div className="mb-4 flex flex-wrap items-baseline justify-between gap-2">
-              <h2 className="text-base font-bold text-slate-900 sm:text-lg">
-                দৃশ্য ও চরিত্র তালিকা ({toBnDigits(timelineLines.length)}টি লাইন)
-              </h2>
-              <p className="text-xs text-slate-500">
-                প্রতিটি লাইনে আলাদা দৃশ্য ও আলাদা চরিত্র নিজেই বসে গেছে · চাইলে যেকোনোটি বদলান
-              </p>
-            </div>
-
-            <div className="divide-y divide-slate-100">
-              {timelineLines.map((line, idx) => (
-                <div
-                  key={`${line.overrideKey}-${idx}`}
-                  className="flex flex-col gap-3 py-3.5 md:flex-row md:items-center md:justify-between"
-                >
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setActiveLineJump({ lineIndex: idx, nonce: Date.now() });
-                      previewSectionRef.current?.scrollIntoView({
-                        behavior: 'smooth',
-                        block: 'center',
-                      });
-                    }}
-                    className="flex flex-1 items-start gap-3 text-left transition-opacity hover:opacity-80"
-                  >
-                    <span
-                      className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-xs font-bold text-white tabular-nums"
-                      style={{ backgroundColor: activeTheme.uiPrimary }}
-                    >
-                      {toBnDigits(idx + 1)}
-                    </span>
-                    <div className="min-w-0 flex-1">
-                      <p className="text-sm font-medium leading-relaxed text-slate-900">
-                        {line.text}
-                      </p>
-                      <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-slate-500 tabular-nums">
-                        <span>
-                          {formatBnTime(line.start)} – {formatBnTime(line.end)} ·{' '}
-                          {SCENE_META_MAP[line.sceneId]?.name} ·{' '}
-                          {CHARACTER_MAP[line.characterId]?.name}
-                        </span>
-                        {line.emotion && (
-                          <span
-                            className={`rounded-md px-1.5 py-0.5 text-[11px] font-bold ${
-                              EMOTION_BADGE_CLASS[line.emotion]
-                            }`}
-                          >
-                            {EMOTION_LABELS_BN[line.emotion]}
-                          </span>
-                        )}
-                        {line.scriptCue && (
-                          <span className="rounded-md bg-fuchsia-50 px-1.5 py-0.5 text-[11px] font-bold text-fuchsia-800">
-                            নির্দেশনা: {line.scriptCue}
-                          </span>
-                        )}
-                        {line.speaker && line.speaker !== 'narrator' && (
-                          <span className="rounded-md bg-indigo-50 px-1.5 py-0.5 text-[11px] font-semibold text-indigo-700">
-                            কণ্ঠ: {SPEAKER_LABELS_BN[line.speaker]}
-                          </span>
-                        )}
-                        {line.stepLabel && (
-                          <span className="rounded-md bg-orange-100 px-1.5 py-0.5 text-[11px] font-bold text-orange-800">
-                            {line.stepLabel}
-                          </span>
-                        )}
-                        {line.action && line.action !== 'none' && ACTION_LABELS_BN[line.action] && (
-                          <span className="rounded-md bg-emerald-50 px-1.5 py-0.5 text-[11px] font-bold text-emerald-800">
-                            কাজ: {ACTION_LABELS_BN[line.action]}
-                          </span>
-                        )}
-                        {line.coCharacterId && CHARACTER_MAP[line.coCharacterId] && (
-                          <span className="rounded-md bg-purple-50 px-1.5 py-0.5 text-[11px] font-bold text-purple-800">
-                            সহকারী: {CHARACTER_MAP[line.coCharacterId].name} (
-                            {CO_ROLE_LABELS_BN[line.coCharacterRole ?? 'listen']})
-                          </span>
-                        )}
-                        {line.keyTerm && (
-                          <span className="rounded-md bg-teal-50 px-1.5 py-0.5 text-[11px] font-bold text-teal-800">
-                            মূল পয়েন্ট: {line.keyTerm}
-                          </span>
-                        )}
-                        {line.sfx && line.sfx !== 'none' && SFX_LABELS_BN[line.sfx] && (
-                          <span className="rounded-md bg-amber-50 px-1.5 py-0.5 text-[11px] font-semibold text-amber-800">
-                            SFX: {SFX_LABELS_BN[line.sfx]}
-                          </span>
-                        )}
-                        {line.compare && (
-                          <span className="rounded-md bg-rose-50 px-1.5 py-0.5 text-[11px] font-bold text-rose-800">
-                            তুলনা কার্ড
-                          </span>
-                        )}
-                        {line.flowSteps && line.flowSteps.length >= 2 && (
-                          <span className="rounded-md bg-sky-50 px-1.5 py-0.5 text-[11px] font-bold text-sky-800">
-                            ফ্লো-চার্ট
-                          </span>
-                        )}
-                        {customImages[line.overrideKey] && (
-                          <span className="rounded-md bg-green-100 px-1.5 py-0.5 text-[11px] font-bold text-green-800">
-                            বাস্তব ছবি
-                          </span>
-                        )}
-                        {line.matchedKeyword ? <span>· শব্দ: “{line.matchedKeyword}”</span> : null}
-                        {line.hasDialogue ? <span>· সংলাপ বাবল</span> : null}
-                      </div>
-                    </div>
-                  </button>
-
-                  <div className="grid grid-cols-2 gap-2 md:grid-cols-2 md:w-[22rem] md:shrink-0">
-                    <select
-                      aria-label={`দৃশ্য ${toBnDigits(idx + 1)} পরিবর্তন করুন`}
-                      value={line.sceneId}
-                      onChange={(e) =>
-                        handleSceneOverride(line.overrideKey, idx, e.target.value as SceneId)
-                      }
-                      className="min-h-[38px] w-full rounded-xl border border-slate-200 bg-slate-50 px-2 text-xs font-semibold text-slate-800 focus:border-amber-500 focus:bg-white focus:outline-none"
-                    >
-                      {SCENE_CATALOG.map((scene) => (
-                        <option key={scene.id} value={scene.id}>
-                          {scene.name}
-                        </option>
-                      ))}
-                    </select>
-
-                    <select
-                      aria-label={`চরিত্র ${toBnDigits(idx + 1)} পরিবর্তন করুন`}
-                      value={line.characterId}
-                      onChange={(e) =>
-                        handleLineCharacterOverride(
-                          line.overrideKey,
-                          idx,
-                          e.target.value as CharacterId
-                        )
-                      }
-                      className="min-h-[38px] w-full rounded-xl border border-slate-200 bg-slate-50 px-2 text-xs font-semibold text-slate-800 focus:border-amber-500 focus:bg-white focus:outline-none"
-                    >
-                      {CHARACTERS.map((char) => (
-                        <option key={char.id} value={char.id}>
-                          {char.name}
-                        </option>
-                      ))}
-                    </select>
-
-                    <select
-                      aria-label={`কাজ ${toBnDigits(idx + 1)} পরিবর্তন করুন`}
-                      value={actionOverrides[line.overrideKey] ?? line.action ?? 'none'}
-                      onChange={(e) => {
-                        setActionOverrides((prev) => ({
-                          ...prev,
-                          [line.overrideKey]: e.target.value as ActionId,
-                        }));
-                        invalidateExport();
-                      }}
-                      className="min-h-[38px] w-full rounded-xl border border-slate-200 bg-slate-50 px-2 text-xs font-semibold text-slate-800 focus:border-amber-500 focus:bg-white focus:outline-none"
-                    >
-                      <option value="none">কাজ: স্বাভাবিক</option>
-                      {(Object.keys(ACTION_LABELS_BN) as ActionId[])
-                        .filter((id) => id !== 'none')
-                        .map((id) => (
-                          <option key={id} value={id}>
-                            কাজ: {ACTION_LABELS_BN[id]}
-                          </option>
-                        ))}
-                    </select>
-
-                    <div className="flex items-center gap-1.5">
-                      <select
-                        aria-label={`সহকারী ${toBnDigits(idx + 1)} পরিবর্তন করুন`}
-                        value={coCharOverrides[line.overrideKey] ?? line.coCharacterId ?? 'none'}
-                        onChange={(e) => {
-                          setCoCharOverrides((prev) => ({
-                            ...prev,
-                            [line.overrideKey]: e.target.value as CharacterId | 'none',
-                          }));
-                          invalidateExport();
-                        }}
-                        className="min-h-[38px] min-w-0 flex-1 rounded-xl border border-slate-200 bg-slate-50 px-2 text-xs font-semibold text-slate-800 focus:border-amber-500 focus:bg-white focus:outline-none"
-                      >
-                        <option value="none">সহকারী: নেই</option>
-                        {CHARACTERS.filter((c) => c.id !== line.characterId).map((char) => (
-                          <option key={char.id} value={char.id}>
-                            সহ: {char.name}
-                          </option>
-                        ))}
-                      </select>
-
-                      {customImages[line.overrideKey] ? (
-                        <button
-                          type="button"
-                          onClick={() => handleRemoveCustomPhoto(line.overrideKey)}
-                          title="ছবি সরান"
-                          className="flex h-[38px] w-[38px] shrink-0 items-center justify-center rounded-xl border border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100"
-                        >
-                          <X className="h-4 w-4" />
-                        </button>
-                      ) : (
-                        <label
-                          title="নিজের বাস্তব ছবি যোগ করুন"
-                          className="flex h-[38px] w-[38px] shrink-0 cursor-pointer items-center justify-center rounded-xl border border-teal-200 bg-teal-50 text-teal-800 hover:bg-teal-100"
-                        >
-                          <ImageIcon className="h-4 w-4" />
-                          <input
-                            type="file"
-                            accept="image/*"
-                            className="hidden"
-                            onChange={(e) => {
-                              handleCustomPhotoUpload(line.overrideKey, e.target.files?.[0]);
-                              e.target.value = '';
-                            }}
-                          />
-                        </label>
-                      )}
-                    </div>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </section>
-        )}
       </main>
 
-      <footer className="border-t border-slate-200/80 bg-white/70 py-6 text-center text-xs text-slate-500">
-        <p>গল্প থেকে ভিডিও · সম্পূর্ণ ব্রাউজার-ভিত্তিক বাংলা কার্টুন স্টুডিও</p>
+      <footer className="border-t border-slate-200 bg-white py-5 text-center text-xs text-slate-500">
+        <p>গল্প থেকে ভিডিও · বাংলা কার্টুন ভিডিও স্টুডিও</p>
       </footer>
     </div>
   );

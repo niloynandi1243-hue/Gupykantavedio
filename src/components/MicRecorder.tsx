@@ -117,20 +117,20 @@ export function MicRecorder({
 
   if (isRecording) {
     return (
-      <div className="mt-3 flex flex-col gap-3 rounded-xl border border-rose-200 bg-rose-50 p-3.5">
+      <div className="flex flex-col gap-3 rounded-xl border border-rose-200 bg-rose-50/70 p-4">
         <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2 text-sm font-bold text-rose-800">
+          <div className="flex items-center gap-2 text-sm font-semibold text-rose-800">
             <span className="h-2.5 w-2.5 animate-pulse rounded-full bg-rose-600" />
-            <span>কণ্ঠস্বর রেকর্ড হচ্ছে...</span>
+            <span>কণ্ঠস্বর রেকর্ড হচ্ছে</span>
           </div>
-          <span className="text-sm font-bold text-rose-900 tabular-nums">
+          <span className="text-sm font-semibold text-rose-900 tabular-nums">
             {formatBnTime(elapsed)}
           </span>
         </div>
 
         {/* Compact script teleprompter */}
         {scriptLines.length > 0 && (
-          <div className="max-h-32 overflow-y-auto rounded-lg border border-rose-200/80 bg-white p-2.5 text-sm leading-relaxed text-slate-800">
+          <div className="studio-scroll max-h-36 overflow-y-auto rounded-lg border border-rose-200/80 bg-white p-3 text-sm leading-relaxed text-slate-800">
             {scriptLines.map((line, i) => (
               <p key={i} className="mb-1.5 last:mb-0">
                 {line}
@@ -142,7 +142,7 @@ export function MicRecorder({
         <button
           type="button"
           onClick={stopRecording}
-          className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-rose-600 px-4 text-sm font-bold text-white shadow-sm transition-transform active:scale-[0.98]"
+          className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg bg-rose-600 px-4 text-sm font-semibold text-white transition-colors hover:bg-rose-700 active:scale-[0.99]"
         >
           <Square className="h-4 w-4 fill-current" />
           <span>রেকর্ড থামান ও ব্যবহার করুন</span>
@@ -156,10 +156,10 @@ export function MicRecorder({
       type="button"
       onClick={startRecording}
       disabled={disabled}
-      className="mt-2.5 flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white px-4 text-sm font-semibold text-slate-800 transition-colors hover:bg-slate-50 active:scale-[0.98] disabled:opacity-45"
+      className="flex min-h-[76px] w-full flex-col items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50/70 px-4 py-4 text-sm font-semibold text-slate-800 transition-colors hover:border-slate-300 hover:bg-slate-100 active:scale-[0.99] disabled:opacity-45"
     >
-      <Mic className="h-4.5 w-4.5" style={{ color: accentColor }} />
-      <span>অ্যাপেই মাইক দিয়ে কণ্ঠস্বর রেকর্ড করুন</span>
+      <Mic className="h-5 w-5" style={{ color: accentColor }} />
+      <span>মাইক্রোফোন দিয়ে নিজের কণ্ঠ রেকর্ড করুন</span>
     </button>
   );
 }

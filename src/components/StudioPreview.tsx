@@ -774,8 +774,8 @@ export function StudioPreview({
       )}
 
       <div
-        className={`relative mx-auto w-full overflow-hidden rounded-2xl bg-slate-900 shadow-lg ring-1 ring-slate-900/10 ${
-          aspectRatio === '9:16' ? 'max-w-[300px] sm:max-w-[330px]' : 'max-w-full'
+        className={`relative mx-auto w-full overflow-hidden rounded-xl bg-slate-950 ring-1 ring-slate-200 ${
+          aspectRatio === '9:16' ? 'max-w-[290px] sm:max-w-[310px]' : 'max-w-full'
         }`}
         style={{
           aspectRatio: aspectRatio === '16:9' ? '16 / 9' : '9 / 16',
@@ -794,19 +794,19 @@ export function StudioPreview({
             type="button"
             onClick={togglePlay}
             aria-label="প্রিভিউ চালান"
-            className="absolute inset-0 flex items-center justify-center bg-slate-950/20 transition-colors hover:bg-slate-950/30"
+            className="absolute inset-0 flex items-center justify-center bg-slate-950/15 transition-colors hover:bg-slate-950/25"
           >
             <span
-              className="flex h-16 w-16 items-center justify-center rounded-full text-white shadow-xl transition-transform active:scale-95"
+              className="flex h-14 w-14 items-center justify-center rounded-full text-white shadow-lg transition-transform hover:scale-105 active:scale-95"
               style={{ backgroundColor: theme.uiPrimary }}
             >
-              <Play className="ml-1 h-7 w-7 fill-current" />
+              <Play className="ml-0.5 h-6 w-6 fill-current" />
             </span>
           </button>
         )}
       </div>
 
-      <div className="flex flex-col gap-2.5 px-1">
+      <div className="flex flex-col gap-2.5">
         <input
           type="range"
           min={0}
@@ -816,7 +816,7 @@ export function StudioPreview({
           onChange={handleSeek}
           disabled={lines.length === 0 || isExporting}
           aria-label="ভিডিও সময় পরিবর্তন করুন"
-          className="h-2 w-full cursor-pointer appearance-none rounded-lg bg-slate-200 disabled:cursor-not-allowed disabled:opacity-50"
+          className="h-1.5 w-full cursor-pointer appearance-none rounded-lg bg-slate-200 disabled:cursor-not-allowed disabled:opacity-50"
           style={{ accentColor: theme.uiPrimary }}
         />
 
@@ -826,15 +826,15 @@ export function StudioPreview({
               type="button"
               onClick={togglePlay}
               disabled={lines.length === 0 || isExporting}
-              className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl px-3.5 text-sm font-semibold text-white transition-transform active:scale-95 disabled:opacity-45"
-              style={{ backgroundColor: theme.uiPrimary }}
+              className="flex min-h-[40px] items-center justify-center rounded-lg px-3.5 text-sm font-semibold text-white transition-colors hover:opacity-95 active:scale-[0.99] disabled:opacity-45 whitespace-nowrap shrink-0"
+              style={{ backgroundColor: '#0f172a' }}
             >
               {isPlaying ? (
-                <Pause className="h-5 w-5 fill-current" />
+                <Pause className="h-4 w-4 fill-current" />
               ) : (
-                <Play className="ml-0.5 h-5 w-5 fill-current" />
+                <Play className="ml-0.5 h-4 w-4 fill-current" />
               )}
-              <span className="ml-1.5 whitespace-nowrap">
+              <span className="ml-1.5">
                 {isPlaying ? 'থামান' : 'চালান'}
               </span>
             </button>
@@ -844,20 +844,20 @@ export function StudioPreview({
               onClick={handleRestart}
               disabled={lines.length === 0 || isExporting}
               aria-label="শুরু থেকে চালান"
-              className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-45"
+              className="flex min-h-[40px] min-w-[40px] items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-45"
             >
-              <RotateCcw className="h-4.5 w-4.5" />
+              <RotateCcw className="h-4 w-4" />
             </button>
           </div>
 
-          <div className="flex items-center gap-2 text-xs font-medium text-slate-600 tabular-nums sm:text-sm">
+          <div className="flex items-center gap-2 text-xs font-medium text-slate-600 tabular-nums">
             {postSettings.bgmEnabled && (
-              <Music className="h-3.5 w-3.5 text-indigo-500" aria-label="আবহসংগীত চালু" />
+              <Music className="h-3.5 w-3.5 text-slate-500" aria-label="আবহসংগীত চালু" />
             )}
             {audioUrl ? (
-              <Volume2 className="h-4 w-4 text-emerald-600" aria-hidden="true" />
+              <Volume2 className="h-4 w-4 text-emerald-700" aria-hidden="true" />
             ) : ttsSupported && ttsEnabled ? (
-              <Mic className="h-4 w-4 text-amber-600" aria-label="প্রিভিউতে অটো ভয়েস চালু" />
+              <Mic className="h-4 w-4 text-slate-600" aria-label="প্রিভিউতে অটো ভয়েস চালু" />
             ) : (
               <VolumeX className="h-4 w-4 text-slate-400" aria-hidden="true" />
             )}
@@ -867,22 +867,49 @@ export function StudioPreview({
           </div>
         </div>
 
-        {/* Live Bengali narration toggle & speed picker (only shown when no audio file is uploaded) */}
+        {/* Clean single-line current scene metadata */}
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 border-t border-slate-100 pt-2 text-xs text-slate-600">
+          {isIntro || isOutro ? (
+            <span className="font-semibold text-slate-800">{currentSceneName}</span>
+          ) : (
+            currentLine && (
+              <>
+                <span className="font-semibold text-slate-900 tabular-nums">
+                  দৃশ্য {toBnDigits(activeIndex + 1)}/{toBnDigits(lines.length)}
+                </span>
+                <span aria-hidden="true">·</span>
+                <span>{currentSceneName}</span>
+                {currentCharName && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span>{currentCharName}</span>
+                  </>
+                )}
+              </>
+            )
+          )}
+        </div>
+
+        {/* Live Bengali narration toggle & speed picker (subtle neutral strip when no audio uploaded) */}
         {!audioUrl && ttsSupported && (
-          <div className="flex flex-col gap-2 rounded-xl bg-amber-50/90 px-3 py-2.5 text-xs text-amber-950">
+          <div className="flex flex-col gap-1.5 rounded-lg border border-slate-200/80 bg-slate-50/90 px-3 py-2 text-xs text-slate-700">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <label className="flex cursor-pointer items-center gap-2 font-semibold">
+              <label className="flex cursor-pointer items-center gap-2 font-medium text-slate-800">
                 <input
                   type="checkbox"
                   checked={ttsEnabled}
                   onChange={toggleTts}
-                  style={{ accentColor: theme.uiPrimary }}
+                  className="h-4 w-4 rounded accent-slate-900"
                 />
-                <span>প্রিভিউতে পুরো বাক্য পড়ে শোনাও</span>
+                <span>প্রিভিউতে পড়ে শোনাও</span>
               </label>
 
               {ttsEnabled && (
-                <div className="flex items-center gap-1" role="group" aria-label="পড়ার গতি">
+                <div
+                  className="flex items-center gap-0.5 rounded-md border border-slate-200 bg-white p-0.5"
+                  role="group"
+                  aria-label="পড়ার গতি"
+                >
                   {TTS_RATE_OPTIONS.map((opt) => (
                     <button
                       key={opt.value}
@@ -891,14 +918,11 @@ export function StudioPreview({
                         setTtsRate(opt.value);
                         ttsRateRef.current = opt.value;
                       }}
-                      className={`min-h-[28px] rounded-lg px-2 text-[11px] font-bold transition-colors ${
+                      className={`min-h-[26px] rounded px-2 text-[11px] font-semibold transition-colors whitespace-nowrap ${
                         ttsRate === opt.value
-                          ? 'text-white shadow-xs'
-                          : 'bg-white/80 text-amber-900 hover:bg-white'
+                          ? 'bg-slate-900 text-white'
+                          : 'text-slate-600 hover:bg-slate-100'
                       }`}
-                      style={
-                        ttsRate === opt.value ? { backgroundColor: theme.uiPrimary } : undefined
-                      }
                     >
                       {opt.label}
                     </button>
@@ -907,35 +931,13 @@ export function StudioPreview({
               )}
             </div>
 
-            <span className="text-[11px] font-medium text-amber-800">
-              {hasBengaliVoice === false || ttsError
-                ? 'এই ডিভাইসে বাংলা ভয়েস নেই — MP3 দিন বা মাইকে রেকর্ড করুন'
-                : 'প্রতিটি বাক্য শেষ না হওয়া পর্যন্ত দৃশ্য অপেক্ষা করবে · ডাউনলোড ভিডিওতে ভয়েস পেতে MP3/রেকর্ড দিন'}
-            </span>
+            {(hasBengaliVoice === false || ttsError) && (
+              <span className="text-[11px] text-amber-800">
+                এই ব্রাউজারে বাংলা রিডার নেই — কণ্ঠস্বর ট্যাব থেকে ভয়েস তৈরি বা MP3 যোগ করুন।
+              </span>
+            )}
           </div>
         )}
-
-        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-600">
-          {isIntro || isOutro ? (
-            <span className="font-semibold text-slate-800">{currentSceneName}</span>
-          ) : (
-            currentLine && (
-              <>
-                <span className="font-semibold text-slate-800">
-                  দৃশ্য {toBnDigits(activeIndex + 1)}/{toBnDigits(lines.length)}
-                </span>
-                <span aria-hidden="true">·</span>
-                <span>{currentSceneName}</span>
-                {currentCharName && (
-                  <>
-                    <span aria-hidden="true">·</span>
-                    <span>চরিত্র: {currentCharName}</span>
-                  </>
-                )}
-              </>
-            )
-          )}
-        </div>
       </div>
     </div>
   );
