@@ -53,6 +53,7 @@ import { ExportResult, exportStoryVideo } from './utils/videoExporter';
 import { getTimelineOffsets } from './canvas/frameRenderer';
 import { downloadSrtFile, downloadThumbnailPng } from './utils/exportExtras';
 import { mixVoiceAndBgmWavBlob, renderBgmWavBlob } from './utils/bgmEngine';
+import { createZipBlob } from './utils/zipBuilder';
 import {
   AI_VOICE_PRESETS,
   AiVoicePresetId,
@@ -61,6 +62,8 @@ import {
   EMOTION_LABELS_BN,
   generateStoryAiVoice,
   SPEAKER_LABELS_BN,
+  speakBengaliBrowser,
+  stopBrowserSpeech,
   VOICE_PACE_OPTIONS,
 } from './utils/aiVoice';
 import { StudioPreview } from './components/StudioPreview';
@@ -157,6 +160,53 @@ const CO_ROLE_LABELS_BN: Record<CoCharacterRole, string> = {
   listen: 'শুনছেন',
   ask: 'প্রশ্ন করছেন',
 };
+
+const VOICE_ASCII_SLUGS: Record<AiVoicePresetId, string> = {
+  auto: 'auto',
+  Kore: 'sumaiya',
+  Puck: 'arif',
+  Charon: 'dadu',
+  Zephyr: 'mithila',
+  Fenrir: 'rahul',
+  story_sad: 'aditi',
+  story_news: 'tanvir',
+  story_kids: 'tutul',
+  dr_kanto: 'dr-kanto',
+  robin_thriller: 'robin',
+  sakib_energy: 'sakib',
+  kobir_calm: 'kobir',
+  sabina_teacher: 'sabina',
+  nadia_soft: 'nadia',
+  farhan_doc: 'farhan',
+};
+
+interface SavedDownload {
+  url: string;
+  blob: Blob;
+  fileName: string;
+  label: string;
+  mimeType: string;
+  isAudio: boolean;
+  sizeBytes: number;
+}
+
+function formatFileSizeBn(bytes: number): string {
+  if (bytes >= 1024 * 1024) {
+    return `${toBnDigits((bytes / (1024 * 1024)).toFixed(1))} MB`;
+  }
+  return `${toBnDigits(Math.max(1, Math.round(bytes / 1024)))} KB`;
+}
+
+function isWebShareFilesSupported(fileName: string, mimeType: string, blob?: Blob): boolean {
+  if (typeof navigator === 'undefined' || typeof navigator.share !== 'function') return false;
+  if (!blob) return false;
+  try {
+    const testFile = new File([blob], fileName, { type: mimeType || 'application/octet-stream' });
+    return !navigator.canShare || navigator.canShare({ files: [testFile] });
+  } catch {
+    return false;
+  }
+}
 
 type AiDirectionEntry = {
   sceneId: SceneId;
@@ -286,6 +336,7 @@ export default function App() {
   // Audio state
   const [audioFileName, setAudioFileName] = useState<string | null>(null);
   const [audioUrl, setAudioUrl] = useState<string | null>(null);
+  const [audioBlob, setAudioBlob] = useState<Blob | null>(null);
   const [audioBuffer, setAudioBuffer] = useState<AudioBuffer | null>(null);
   const [audioAnalysis, setAudioAnalysis] = useState<AudioAnalysis | null>(null);
   const [audioStorySnapshot, setAudioStorySnapshot] = useState<string | null>(null);
@@ -308,14 +359,27 @@ export default function App() {
 
   // Preview & jump state
   const [playTrigger, setPlayTrigger] = useState(0);
-  const [activeLineJump, setActiveLineJump] = useState<{ lineIndex: number; nonce: number } | null>(null);
+  const [activeLineJump, setActiveLineJump] = useState<{
+    lineIndex: number;
+    nonce: number;
+    autoPlay?: boolean;
+  } | null>(null);
 
   // Visual mode (browser cartoon by default vs optional custom/AI photo)
   const [visualMode, setVisualMode] = useState<'cartoon' | 'custom_photo'>('cartoon');
 
+  // Free unlimited in-browser Bengali speech preview state
+  const [isBrowserSpeaking, setIsBrowserSpeaking] = useState<boolean>(false);
+  const [voiceProviderLabel, setVoiceProviderLabel] = useState<string | null>(null);
+  const [downloadingVoiceId, setDownloadingVoiceId] = useState<AiVoicePresetId | 'all' | null>(null);
+  const [quickDlVoiceId, setQuickDlVoiceId] = useState<AiVoicePresetId>('Kore');
+
   // Standalone offline BGM WAV download state
   const [bgmDownloadDur, setBgmDownloadDur] = useState<number>(180);
   const [isRenderingBgm, setIsRenderingBgm] = useState<boolean>(false);
+
+  // Mobile-safe persistent standalone download card (never revokes Blob URL after 4s)
+  const [savedDownload, setSavedDownload] = useState<SavedDownload | null>(null);
 
   // Export state
   const [selectedSegmentId, setSelectedSegmentId] = useState<string>('full');
@@ -332,11 +396,14 @@ export default function App() {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const previewSectionRef = useRef<HTMLElement | null>(null);
   const exportResultRef = useRef<HTMLDivElement | null>(null);
+  const savedDownloadCardRef = useRef<HTMLDivElement | null>(null);
   const audioUrlRef = useRef<string | null>(null);
   const exportUrlRef = useRef<string | null>(null);
+  const savedDownloadUrlRef = useRef<string | null>(null);
 
   audioUrlRef.current = audioUrl;
   exportUrlRef.current = exportResult?.url ?? null;
+  savedDownloadUrlRef.current = savedDownload?.url ?? null;
 
   const activeTheme = THEME_MAP[themeId];
   const activeCharacter = CHARACTER_MAP[characterId];
@@ -364,6 +431,7 @@ export default function App() {
     return () => {
       if (audioUrlRef.current) URL.revokeObjectURL(audioUrlRef.current);
       if (exportUrlRef.current) URL.revokeObjectURL(exportUrlRef.current);
+      if (savedDownloadUrlRef.current) URL.revokeObjectURL(savedDownloadUrlRef.current);
     };
   }, []);
 
@@ -539,6 +607,7 @@ export default function App() {
       if (audioUrlRef.current) URL.revokeObjectURL(audioUrlRef.current);
       const nextUrl = URL.createObjectURL(blob);
       setAudioUrl(nextUrl);
+      setAudioBlob(blob);
       setAudioBuffer(buffer);
       setAudioAnalysis(analysis);
       setAudioFileName(displayName);
@@ -565,10 +634,12 @@ export default function App() {
   const handleRemoveAudio = () => {
     if (audioUrlRef.current) URL.revokeObjectURL(audioUrlRef.current);
     setAudioUrl(null);
+    setAudioBlob(null);
     setAudioBuffer(null);
     setAudioAnalysis(null);
     setAudioFileName(null);
     setAudioStorySnapshot(null);
+    setVoiceProviderLabel(null);
     invalidateExport();
     setErrorMsg(null);
   };
@@ -588,13 +659,18 @@ export default function App() {
         postSettings.explainerMode
       );
       const nextMap = mapDirectionsByKey(splitLines, directions);
+      // Clear stale manual overrides so EVERY fresh AI scene/character/action applies immediately!
+      setSceneOverrides({});
+      setCharacterOverrides({});
+      setActionOverrides({});
+      setCoCharOverrides({});
       setAiDirections(nextMap);
       setAiDirectionsSnapshot(snapshot);
       const nextPatch: Partial<PostSettings> = {};
-      if (hookText && !postSettings.hookText.trim()) {
+      if (hookText) {
         nextPatch.hookText = hookText;
       }
-      if (quiz?.question && (!postSettings.quiz?.question?.trim())) {
+      if (quiz?.question) {
         nextPatch.quiz = quiz;
         nextPatch.showQuiz = true;
       }
@@ -602,6 +678,11 @@ export default function App() {
         updatePostSettings(nextPatch);
       }
       invalidateExport();
+      // Jump straight to Scene 1 (past the intro card) and auto-play so AI changes appear instantly!
+      window.setTimeout(() => {
+        setActiveLineJump({ lineIndex: 0, nonce: Date.now(), autoPlay: true });
+        previewSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      }, 80);
       return nextMap;
     } catch (err) {
       setErrorMsg(
@@ -676,7 +757,7 @@ export default function App() {
       });
 
       setVoiceStatusLabel('');
-      const { blob, voiceLabel, chunkAnchors } = await generateStoryAiVoice({
+      const { blob, voiceLabel, chunkAnchors, voiceProvider } = await generateStoryAiVoice({
         lines: splitLines,
         lineMeta,
         voiceId: aiVoiceId,
@@ -684,6 +765,13 @@ export default function App() {
         signal: controller.signal,
         onProgress: (done, total) => setVoiceProgress({ done, total }),
       });
+      setVoiceProviderLabel(
+        voiceProvider === 'gemini'
+          ? 'Gemini AI আবেগঘন কণ্ঠ'
+          : voiceProvider === 'neural_free'
+          ? 'ফ্রি Neural বাংলা কণ্ঠ (সীমাহীন ব্যাকআপ)'
+          : 'ফ্রি বাংলা ব্যাকআপ কণ্ঠ (সীমাহীন)'
+      );
       await loadAudioBlob(blob, voiceLabel, chunkAnchors, snapshot);
     } catch (err) {
       const msg =
@@ -702,6 +790,135 @@ export default function App() {
 
   const handleCancelAiVoice = () => {
     voiceAbortRef.current?.abort();
+  };
+
+  const buildLocalLineMeta = (directionsMap: AiDirectionMap) => {
+    const lineKeys = computeLineKeys(splitLines);
+    return splitLines.map((lineText, idx) => {
+      const parsed = parseScriptLine(lineText);
+      const dir = directionsMap[lineKeys[idx]];
+      const local = detectEmotionLocal(parsed.spokenText);
+      return {
+        speaker: parsed.speaker ?? dir?.speaker ?? ('narrator' as SpeakerId),
+        emotion: parsed.emotion ?? dir?.emotion ?? local.emotion,
+        style: [parsed.styleHint, dir?.style || local.style].filter(Boolean).join('. '),
+      };
+    });
+  };
+
+  const handleDownloadVoiceOnly = async (targetVoiceId: AiVoicePresetId) => {
+    if (splitLines.length === 0) {
+      setErrorMsg('ভয়েস ডাউনলোড করার আগে অনুগ্রহ করে একটি বাংলা গল্প লিখুন।');
+      return;
+    }
+    if (isGeneratingVoice || isExporting) return;
+    const preset = AI_VOICE_PRESETS.find((p) => p.id === targetVoiceId) ?? AI_VOICE_PRESETS[0];
+    setErrorMsg(null);
+    setDownloadingVoiceId(targetVoiceId);
+    setIsGeneratingVoice(true);
+    setVoiceProgress({ done: 0, total: 1 });
+    setVoiceStatusLabel(`${preset.label} কণ্ঠে ভয়েস তৈরি হচ্ছে...`);
+    const controller = new AbortController();
+    voiceAbortRef.current = controller;
+
+    try {
+      const lineMeta = buildLocalLineMeta(aiDirections);
+      const { blob, voiceProvider } = await generateStoryAiVoice({
+        lines: splitLines,
+        lineMeta,
+        voiceId: targetVoiceId,
+        voicePace,
+        signal: controller.signal,
+        onProgress: (done, total) => setVoiceProgress({ done, total }),
+      });
+      const slug = VOICE_ASCII_SLUGS[targetVoiceId] ?? 'voice';
+      const providerTag =
+        voiceProvider === 'gemini'
+          ? 'Gemini AI কণ্ঠ'
+          : voiceProvider === 'neural_free'
+          ? 'ফ্রি Neural বাংলা কণ্ঠ'
+          : 'ফ্রি বাংলা কণ্ঠ';
+      triggerBlobDownload(blob, `golpo-free-voice-${slug}.wav`, {
+        label: `${preset.label} · ${providerTag} (WAV)`,
+        isAudio: true,
+      });
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'ভয়েস ডাউনলোড করা যায়নি। অনুগ্রহ করে আবার চেষ্টা করুন।';
+      if (msg !== 'ভয়েস তৈরি বাতিল করা হয়েছে।') {
+        setErrorMsg(msg);
+      }
+    } finally {
+      setIsGeneratingVoice(false);
+      setDownloadingVoiceId(null);
+      setVoiceStatusLabel('');
+      voiceAbortRef.current = null;
+    }
+  };
+
+  const handleDownloadAllVoicesZip = async () => {
+    if (splitLines.length === 0) {
+      setErrorMsg('সব কণ্ঠে ডাউনলোডের আগে অনুগ্রহ করে একটি বাংলা গল্প লিখুন।');
+      return;
+    }
+    if (isGeneratingVoice || isExporting) return;
+    setErrorMsg(null);
+    setDownloadingVoiceId('all');
+    setIsGeneratingVoice(true);
+    const totalVoices = AI_VOICE_PRESETS.length;
+    setVoiceProgress({ done: 0, total: totalVoices });
+    const controller = new AbortController();
+    voiceAbortRef.current = controller;
+
+    try {
+      const lineMeta = buildLocalLineMeta(aiDirections);
+      const zipEntries: Array<{ name: string; blob: Blob }> = [];
+      for (let i = 0; i < totalVoices; i++) {
+        if (controller.signal.aborted) {
+          throw new Error('ভয়েস তৈরি বাতিল করা হয়েছে।');
+        }
+        const preset = AI_VOICE_PRESETS[i];
+        setVoiceStatusLabel(
+          `সব কণ্ঠ তৈরি হচ্ছে (${toBnDigits(i + 1)}/${toBnDigits(totalVoices)}): ${preset.label}...`
+        );
+        const { blob } = await generateStoryAiVoice({
+          lines: splitLines,
+          lineMeta,
+          voiceId: preset.id,
+          voicePace,
+          signal: controller.signal,
+          onProgress: () => {},
+        });
+        const idxLabel = String(i + 1).padStart(2, '0');
+        const slug = VOICE_ASCII_SLUGS[preset.id] ?? `voice-${idxLabel}`;
+        zipEntries.push({
+          name: `${idxLabel}-${slug}.wav`,
+          blob,
+        });
+        setVoiceProgress({ done: i + 1, total: totalVoices });
+      }
+      setVoiceStatusLabel('সব ভয়েস ZIP ফাইল তৈরি হচ্ছে...');
+      const zipBlob = await createZipBlob(zipEntries);
+      triggerBlobDownload(zipBlob, `golpo-all-${totalVoices}-voices.zip`, {
+        label: `সব ${toBnDigits(totalVoices)}টি বাংলা কণ্ঠ একসাথে (ZIP)`,
+        isAudio: false,
+      });
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'সব ভয়েস একসাথে তৈরি করা যায়নি। অনুগ্রহ করে আবার চেষ্টা করুন।';
+      if (msg !== 'ভয়েস তৈরি বাতিল করা হয়েছে।') {
+        setErrorMsg(msg);
+      }
+    } finally {
+      setIsGeneratingVoice(false);
+      setDownloadingVoiceId(null);
+      setVoiceStatusLabel('');
+      voiceAbortRef.current = null;
+    }
   };
 
   const handleSceneOverride = (overrideKey: string, lineId: number, sceneId: SceneId) => {
@@ -843,15 +1060,71 @@ export default function App() {
     downloadSrtFile(timelineLines, storyDuration, postSettings);
   };
 
-  const triggerBlobDownload = (blob: Blob, fileName: string) => {
+  const handleDismissSavedDownload = () => {
+    setSavedDownload((prev) => {
+      if (prev?.url) URL.revokeObjectURL(prev.url);
+      return null;
+    });
+  };
+
+  const handleShareFile = async (
+    blob: Blob,
+    fileName: string,
+    title: string,
+    mimeType: string
+  ) => {
+    if (typeof navigator === 'undefined' || typeof navigator.share !== 'function') {
+      setErrorMsg('এই ব্রাউজারে সরাসরি শেয়ার অপশন নেই — উপরের "ফোনে ডাউনলোড করুন" বাটন ব্যবহার করুন।');
+      return;
+    }
+    try {
+      const file = new File([blob], fileName, { type: mimeType || 'application/octet-stream' });
+      await navigator.share({
+        title,
+        files: [file],
+      });
+    } catch (err) {
+      // Ignore user cancellation
+      if (err instanceof DOMException && err.name === 'AbortError') return;
+      setErrorMsg('সরাসরি শেয়ার করা যায়নি — উপরের "ফোনে ডাউনলোড করুন" বা প্লেয়ারের (⋮) থেকে Download দিন।');
+    }
+  };
+
+  const triggerBlobDownload = (
+    blob: Blob,
+    fileName: string,
+    options?: { label?: string; isAudio?: boolean }
+  ) => {
     const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = fileName;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+    const mimeType = blob.type || (options?.isAudio ? 'audio/wav' : 'application/octet-stream');
+    // Keep Blob URL alive until replaced or unmounted so slow mobile downloads never fail
+    setSavedDownload((prev) => {
+      if (prev?.url) URL.revokeObjectURL(prev.url);
+      return {
+        url,
+        blob,
+        fileName,
+        label: options?.label ?? fileName,
+        mimeType,
+        isAudio: Boolean(options?.isAudio),
+        sizeBytes: blob.size,
+      };
+    });
+    // Still attempt instant download for desktop / permissive mobile browsers (do NOT revoke early)
+    try {
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = fileName;
+      a.rel = 'noopener';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+    } catch {
+      // Fallback card stays visible for direct user tap / share
+    }
+    window.setTimeout(() => {
+      savedDownloadCardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 120);
   };
 
   const resolveDownloadBgmMood = (): ResolvedBgmMood =>
@@ -870,7 +1143,10 @@ export default function App() {
       try {
         const blob = renderBgmWavBlob(mood, targetSec, vol);
         const minsLabel = Math.max(1, Math.round(targetSec / 60));
-        triggerBlobDownload(blob, `golpo-bgm-${mood}-${minsLabel}min.wav`);
+        triggerBlobDownload(blob, `golpo-bgm-${mood}-${minsLabel}min.wav`, {
+          label: `ব্যাকগ্রাউন্ড মিউজিক · ${toBnDigits(minsLabel)} মিনিট (WAV)`,
+          isAudio: true,
+        });
       } catch {
         setErrorMsg('মিউজিক তৈরি করতে সমস্যা হয়েছে। অনুগ্রহ করে আবার চেষ্টা করুন।');
       } finally {
@@ -892,7 +1168,10 @@ export default function App() {
           postSettings.bgmVolume,
           audioAnalysis?.envelope
         );
-        triggerBlobDownload(blob, `golpo-voice-plus-bgm-${mood}.wav`);
+        triggerBlobDownload(blob, `golpo-voice-plus-bgm-${mood}.wav`, {
+          label: 'ভয়েস + ব্যাকগ্রাউন্ড মিউজিক (WAV)',
+          isAudio: true,
+        });
       } catch {
         setErrorMsg('ভয়েস ও মিউজিক মিশিয়ে ডাউনলোড করতে সমস্যা হয়েছে।');
       } finally {
@@ -1086,13 +1365,21 @@ export default function App() {
                         : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-100'
                     }`}
                   >
-                    কাস্টম / AI ছবি (অপশনাল)
+                    নিজের ছবি আপলোড (ফ্রি)
                   </button>
                 </div>
                 {visualMode === 'custom_photo' && (
-                  <p className="mt-2 px-1 text-[11px] leading-relaxed text-teal-900">
-                    নিচের <strong>৩. দৃশ্য ও কাজ</strong> তালিকায় প্রতিটি লাইনের পাশে ছবির আইকন দিয়ে নিজের বা যেকোনো AI-তৈরি ছবি বসাতে পারবেন (ব্রাউজারে ১০০% ফ্রি!)। বিল্ট-ইন সার্ভার AI ইমেজ জেনারেশন ঐচ্ছিক (পেইড API কী প্রয়োজন)।
-                  </p>
+                  <div className="mt-2 flex flex-wrap items-center justify-between gap-2 px-1">
+                    <p className="text-[11px] leading-relaxed text-teal-900">
+                      প্রতিটি লাইনের পাশে ছবির আইকন দিয়ে নিজের বা যেকোনো তৈরি ছবি বসাতে পারবেন (১০০% ফ্রি)। বিল্ট-ইন সার্ভার AI ইমেজ জেনারেশন চালু করতে পেইড API কী লাগে।
+                    </p>
+                    <a
+                      href="#scene-list"
+                      className="shrink-0 rounded-lg bg-teal-700 px-2.5 py-1.5 text-[11px] font-bold text-white hover:bg-teal-800"
+                    >
+                      নিচে ছবি বসান ↓
+                    </a>
+                  </div>
                 )}
               </div>
 
@@ -1202,10 +1489,35 @@ export default function App() {
                 )}
               </button>
               {aiDirectionsSnapshot === storyText.trim() && Object.keys(aiDirections).length > 0 && (
-                <p className="mt-1.5 flex items-center justify-center gap-1 text-[11px] font-semibold text-emerald-700">
-                  <CheckCircle2 className="h-3.5 w-3.5" />
-                  <span>প্রতিটি লাইনের দৃশ্য, চরিত্র ও আবেগ সাজানো সম্পন্ন</span>
-                </p>
+                <div className="mt-2.5 rounded-xl border border-emerald-200 bg-emerald-50/80 p-2.5">
+                  <p className="flex items-center justify-center gap-1 text-[11px] font-bold text-emerald-800">
+                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                    <span>
+                      AI অনুযায়ী {toBnDigits(Object.keys(aiDirections).length)}টি লাইনের দৃশ্য, চরিত্র ও কাজ সাজানো হয়েছে! (ক্লিক করে দেখুন)
+                    </span>
+                  </p>
+                  <div className="mt-2 flex flex-wrap justify-center gap-1.5">
+                    {timelineLines.slice(0, 6).map((line, i) => {
+                      const charName = CHARACTER_MAP[line.characterId]?.name ?? line.characterId;
+                      const sceneName = SCENE_META_MAP[line.sceneId]?.name ?? line.sceneId;
+                      const actLabel = line.action && line.action !== 'none' ? ACTION_LABELS_BN[line.action] : '';
+                      return (
+                        <button
+                          key={line.overrideKey}
+                          type="button"
+                          onClick={() => {
+                            setActiveLineJump({ lineIndex: i, nonce: Date.now(), autoPlay: true });
+                            previewSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                          }}
+                          className="rounded-lg border border-emerald-300 bg-white px-2 py-1 text-[10.5px] font-semibold text-slate-800 transition-colors hover:bg-emerald-100"
+                        >
+                          {toBnDigits(i + 1)}. {charName} · {sceneName}
+                          {actLabel ? ` · ${actLabel}` : ''}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
               )}
             </section>
 
@@ -1277,17 +1589,15 @@ export default function App() {
                       </div>
                     </div>
 
-                    <div className="grid max-h-[280px] grid-cols-2 gap-2 overflow-y-auto pr-0.5">
+                    <div className="grid max-h-[300px] grid-cols-2 gap-2 overflow-y-auto pr-0.5">
                       {AI_VOICE_PRESETS.map((preset) => {
                         const selected = preset.id === aiVoiceId;
                         const spanFull = Boolean(preset.isAutoCast);
+                        const isThisDl = downloadingVoiceId === preset.id;
                         return (
-                          <button
+                          <div
                             key={preset.id}
-                            type="button"
-                            disabled={isGeneratingVoice || isAnalyzingStory || isExporting}
-                            onClick={() => setAiVoiceId(preset.id)}
-                            className={`flex min-h-[48px] flex-col items-start justify-center rounded-xl border px-3 py-1.5 text-left transition-all active:scale-[0.98] disabled:opacity-55 ${
+                            className={`flex min-h-[50px] items-center justify-between gap-1.5 rounded-xl border px-2.5 py-1.5 transition-all ${
                               spanFull ? 'col-span-2 border-2' : ''
                             } ${
                               selected
@@ -1298,41 +1608,101 @@ export default function App() {
                               selected ? { borderColor: activeTheme.uiPrimary } : undefined
                             }
                           >
-                            <span className="flex items-center gap-1.5 text-xs font-bold text-slate-900">
-                              {spanFull && (
-                                <Sparkles
-                                  className="h-3.5 w-3.5 shrink-0"
-                                  style={{ color: activeTheme.uiPrimary }}
-                                />
+                            <button
+                              type="button"
+                              disabled={isGeneratingVoice || isAnalyzingStory || isExporting}
+                              onClick={() => setAiVoiceId(preset.id)}
+                              className="flex min-w-0 flex-1 flex-col items-start justify-center text-left disabled:opacity-55"
+                            >
+                              <span className="flex items-center gap-1.5 text-xs font-bold text-slate-900">
+                                {spanFull && (
+                                  <Sparkles
+                                    className="h-3.5 w-3.5 shrink-0"
+                                    style={{ color: activeTheme.uiPrimary }}
+                                  />
+                                )}
+                                <span className="truncate">{preset.label}</span>
+                              </span>
+                              <span className="truncate text-[10.5px] text-slate-600">{preset.desc}</span>
+                            </button>
+                            <button
+                              type="button"
+                              title={`${preset.label} কণ্ঠে সরাসরি WAV ডাউনলোড (ভিডিও ছাড়া)`}
+                              aria-label={`${preset.label} ডাউনলোড`}
+                              disabled={
+                                splitLines.length === 0 ||
+                                isGeneratingVoice ||
+                                isAnalyzingStory ||
+                                isExporting
+                              }
+                              onClick={() => handleDownloadVoiceOnly(preset.id)}
+                              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-slate-50 text-slate-700 transition-colors hover:border-emerald-400 hover:bg-emerald-50 hover:text-emerald-800 disabled:opacity-45"
+                            >
+                              {isThisDl ? (
+                                <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                              ) : (
+                                <Download className="h-3.5 w-3.5" />
                               )}
-                              <span>{preset.label}</span>
-                            </span>
-                            <span className="text-[11px] text-slate-600">{preset.desc}</span>
-                          </button>
+                            </button>
+                          </div>
                         );
                       })}
                     </div>
 
                     {!isGeneratingVoice ? (
-                      <button
-                        type="button"
-                        onClick={handleGenerateAiVoice}
-                        disabled={
-                          splitLines.length === 0 ||
-                          isAnalyzingAudio ||
-                          isAnalyzingStory ||
-                          isExporting
-                        }
-                        className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl px-4 text-sm font-bold text-white shadow-sm transition-transform active:scale-[0.98] disabled:opacity-50"
-                        style={{ backgroundColor: activeTheme.uiPrimary }}
-                      >
-                        <Sparkles className="h-4.5 w-4.5" />
-                        <span>
-                          {aiVoiceId === 'auto'
-                            ? 'অটো চরিত্র ও আবেগসহ ভয়েস তৈরি করুন'
-                            : 'আবেগসহ বাংলা ভয়েস তৈরি করুন'}
-                        </span>
-                      </button>
+                      <div className="flex flex-col gap-2">
+                        <button
+                          type="button"
+                          onClick={handleGenerateAiVoice}
+                          disabled={
+                            splitLines.length === 0 ||
+                            isAnalyzingAudio ||
+                            isAnalyzingStory ||
+                            isExporting
+                          }
+                          className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl px-4 text-sm font-bold text-white shadow-sm transition-transform active:scale-[0.98] disabled:opacity-50"
+                          style={{ backgroundColor: activeTheme.uiPrimary }}
+                        >
+                          <Sparkles className="h-4.5 w-4.5 shrink-0" />
+                          <span>
+                            {aiVoiceId === 'auto'
+                              ? 'ভয়েস তৈরি করুন (অটো চরিত্র · ভিডিওসহ)'
+                              : 'ভয়েস তৈরি করুন (ভিডিওতে ব্যবহার করুন)'}
+                          </span>
+                        </button>
+
+                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                          <button
+                            type="button"
+                            onClick={() => handleDownloadVoiceOnly(aiVoiceId)}
+                            disabled={
+                              splitLines.length === 0 ||
+                              isAnalyzingAudio ||
+                              isAnalyzingStory ||
+                              isExporting
+                            }
+                            className="flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl border border-emerald-400 bg-emerald-50 px-3 text-xs font-bold text-emerald-900 shadow-sm transition-colors hover:bg-emerald-100 disabled:opacity-50"
+                          >
+                            <Download className="h-4 w-4 shrink-0" />
+                            <span>সরাসরি ভয়েস ডাউনলোড (WAV)</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={handleDownloadAllVoicesZip}
+                            disabled={
+                              splitLines.length === 0 ||
+                              isAnalyzingAudio ||
+                              isAnalyzingStory ||
+                              isExporting
+                            }
+                            className="flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl border border-indigo-300 bg-indigo-50 px-3 text-xs font-bold text-indigo-900 shadow-sm transition-colors hover:bg-indigo-100 disabled:opacity-50"
+                          >
+                            <Download className="h-4 w-4 shrink-0" />
+                            <span>সব {toBnDigits(AI_VOICE_PRESETS.length)}টি কণ্ঠ ডাউনলোড (ZIP)</span>
+                          </button>
+                        </div>
+                      </div>
                     ) : (
                       <div className="flex flex-col gap-2 rounded-xl bg-white/90 p-3">
                         <div className="flex items-center justify-between text-xs font-bold text-slate-800">
@@ -1369,6 +1739,44 @@ export default function App() {
                         </div>
                       </div>
                     )}
+
+                    {/* Always-Free Unlimited In-Browser Bengali Voice Preview */}
+                    <button
+                      type="button"
+                      disabled={splitLines.length === 0}
+                      onClick={() => {
+                        if (isBrowserSpeaking) {
+                          stopBrowserSpeech();
+                          setIsBrowserSpeaking(false);
+                        } else {
+                          setErrorMsg(null);
+                          const ok = speakBengaliBrowser(splitLines, voicePace, () =>
+                            setIsBrowserSpeaking(false)
+                          );
+                          if (ok) {
+                            setIsBrowserSpeaking(true);
+                          } else {
+                            setErrorMsg('আপনার ব্রাউজারে বাংলা ভয়েস রিডার চালু নেই। মাইক রেকর্ড বা MP3 আপলোড ব্যবহার করুন।');
+                          }
+                        }
+                      }}
+                      className={`flex min-h-[40px] w-full items-center justify-center gap-2 rounded-xl border px-3 text-xs font-bold transition-colors disabled:opacity-50 ${
+                        isBrowserSpeaking
+                          ? 'border-rose-300 bg-rose-50 text-rose-800 hover:bg-rose-100'
+                          : 'border-slate-300 bg-white text-slate-800 hover:bg-slate-50'
+                      }`}
+                    >
+                      <Volume2 className="h-4 w-4 shrink-0" />
+                      <span>
+                        {isBrowserSpeaking
+                          ? 'ফ্রি ব্রাউজার কণ্ঠ থামান'
+                          : 'ফ্রি বাংলা কণ্ঠে শুনুন (সীমাহীন · অফলাইন)'}
+                      </span>
+                    </button>
+
+                    <p className="text-[11px] leading-relaxed text-emerald-800 font-medium">
+                      ✓ অটো ব্যাকআপ চালু: Gemini-এর দৈনিক সীমা শেষ হলেও অটোমেটিক <strong>ফ্রি Neural বাংলা কণ্ঠ (সীমাহীন)</strong> দিয়ে ভিডিও ও WAV ভয়েস তৈরি হবে!
+                    </p>
                   </div>
 
                   <div className="flex items-center gap-2 text-[11px] font-medium text-slate-400">
@@ -1418,6 +1826,7 @@ export default function App() {
                         <p className="text-xs text-emerald-800 tabular-nums">
                           দৈর্ঘ্য: {formatBnTime(audioAnalysis?.duration ?? 0)} ·{' '}
                           {toBnDigits(audioAnalysis?.pauses.length ?? 0)}টি বিরতি শনাক্ত
+                          {voiceProviderLabel ? ` · ${voiceProviderLabel}` : ''}
                         </p>
                       </div>
                     </div>
@@ -1459,23 +1868,54 @@ export default function App() {
                     </div>
                   )}
 
+                  {audioUrl && (
+                    <audio
+                      controls
+                      preload="metadata"
+                      src={audioUrl}
+                      className="h-10 w-full rounded-lg"
+                    />
+                  )}
+
                   <div className="flex flex-wrap items-center gap-2">
                     {audioUrl && (
                       <a
                         href={audioUrl}
-                        download={audioFileName || 'golpo-voice.wav'}
-                        className="flex min-h-[40px] items-center gap-1.5 rounded-xl bg-emerald-700 px-3.5 text-xs font-bold text-white shadow-sm transition-colors hover:bg-emerald-800 active:scale-[0.98]"
+                        download={`golpo-voice-${VOICE_ASCII_SLUGS[aiVoiceId] ?? 'audio'}.wav`}
+                        className="flex min-h-[42px] items-center gap-1.5 rounded-xl bg-emerald-700 px-3.5 text-xs font-bold text-white shadow-sm transition-colors hover:bg-emerald-800 active:scale-[0.98]"
                       >
                         <Download className="h-3.5 w-3.5" />
-                        <span>ভয়েস ডাউনলোড (WAV)</span>
+                        <span>ফোনে ডাউনলোড (WAV)</span>
                       </a>
                     )}
+                    {audioBlob &&
+                      isWebShareFilesSupported(
+                        `golpo-voice-${VOICE_ASCII_SLUGS[aiVoiceId] ?? 'audio'}.wav`,
+                        audioBlob.type || 'audio/wav',
+                        audioBlob
+                      ) && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleShareFile(
+                              audioBlob,
+                              `golpo-voice-${VOICE_ASCII_SLUGS[aiVoiceId] ?? 'audio'}.wav`,
+                              audioFileName || 'বাংলা ভয়েস',
+                              audioBlob.type || 'audio/wav'
+                            )
+                          }
+                          className="flex min-h-[42px] items-center gap-1.5 rounded-xl border border-emerald-500 bg-white px-3.5 text-xs font-bold text-emerald-900 shadow-sm transition-colors hover:bg-emerald-50"
+                        >
+                          <Share2 className="h-3.5 w-3.5" />
+                          <span>শেয়ার / ফোনে সেভ</span>
+                        </button>
+                      )}
                     {audioBuffer && (
                       <button
                         type="button"
                         onClick={handleDownloadVoiceWithBgm}
                         disabled={isRenderingBgm}
-                        className="flex min-h-[40px] items-center gap-1.5 rounded-xl border border-emerald-400 bg-white px-3.5 text-xs font-bold text-emerald-900 shadow-sm transition-colors hover:bg-emerald-50 disabled:opacity-50"
+                        className="flex min-h-[42px] items-center gap-1.5 rounded-xl border border-emerald-400 bg-white px-3.5 text-xs font-bold text-emerald-900 shadow-sm transition-colors hover:bg-emerald-50 disabled:opacity-50"
                       >
                         {isRenderingBgm ? (
                           <RefreshCw className="h-3.5 w-3.5 animate-spin" />
@@ -1492,6 +1932,136 @@ export default function App() {
                       অন্য অডিও ফাইল দিন
                     </label>
                   </div>
+
+                  {/* Download ANY other Bengali voice or ALL 16 voices as ZIP without removing loaded audio */}
+                  <div className="flex flex-col gap-2 rounded-xl border border-indigo-200 bg-white/85 p-2.5 sm:flex-row sm:items-center sm:justify-between">
+                    <div className="flex min-w-0 flex-1 items-center gap-2">
+                      <select
+                        aria-label="অন্য বাংলা কণ্ঠ বেছে নিন"
+                        value={quickDlVoiceId}
+                        onChange={(e) => setQuickDlVoiceId(e.target.value as AiVoicePresetId)}
+                        disabled={isGeneratingVoice}
+                        className="min-h-[36px] min-w-0 flex-1 rounded-lg border border-slate-200 bg-slate-50 px-2 text-xs font-bold text-slate-800 focus:outline-none"
+                      >
+                        {AI_VOICE_PRESETS.map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.label} ({p.desc})
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        disabled={isGeneratingVoice || splitLines.length === 0}
+                        onClick={() => handleDownloadVoiceOnly(quickDlVoiceId)}
+                        className="flex min-h-[36px] shrink-0 items-center gap-1 rounded-lg bg-emerald-700 px-2.5 text-[11px] font-bold text-white hover:bg-emerald-800 disabled:opacity-50"
+                      >
+                        <Download className="h-3.5 w-3.5" />
+                        <span>ডাউনলোড</span>
+                      </button>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={isGeneratingVoice || splitLines.length === 0}
+                      onClick={handleDownloadAllVoicesZip}
+                      className="flex min-h-[36px] shrink-0 items-center justify-center gap-1 rounded-lg bg-indigo-700 px-2.5 text-[11px] font-bold text-white hover:bg-indigo-800 disabled:opacity-50"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      <span>সব {toBnDigits(AI_VOICE_PRESETS.length)}টি (ZIP)</span>
+                    </button>
+                  </div>
+
+                  {isGeneratingVoice && (
+                    <div className="flex items-center justify-between gap-2 rounded-lg bg-white/95 px-3 py-2 text-xs font-bold text-slate-800">
+                      <span className="flex items-center gap-1.5">
+                        <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                        <span>
+                          {voiceStatusLabel ||
+                            `তৈরি হচ্ছে (${toBnDigits(voiceProgress.done)}/${toBnDigits(
+                              Math.max(1, voiceProgress.total)
+                            )})...`}
+                        </span>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={handleCancelAiVoice}
+                        className="text-rose-600 hover:underline"
+                      >
+                        বাতিল
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {savedDownload && (
+                <div
+                  ref={savedDownloadCardRef}
+                  className="mt-3 flex flex-col gap-2.5 rounded-xl border-2 border-emerald-400 bg-emerald-50 p-3.5 shadow-sm"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="flex items-center gap-1.5 text-xs font-extrabold text-emerald-950">
+                        <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-700" />
+                        <span>ফোনে সেভ করার জন্য প্রস্তুত!</span>
+                      </p>
+                      <p className="mt-0.5 truncate text-xs font-semibold text-emerald-900">
+                        {savedDownload.label} · {formatFileSizeBn(savedDownload.sizeBytes)}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleDismissSavedDownload}
+                      aria-label="বন্ধ করুন"
+                      className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-emerald-800 hover:bg-emerald-100"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  </div>
+
+                  {savedDownload.isAudio && (
+                    <audio
+                      controls
+                      preload="metadata"
+                      src={savedDownload.url}
+                      className="h-10 w-full rounded-lg"
+                    />
+                  )}
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <a
+                      href={savedDownload.url}
+                      download={savedDownload.fileName}
+                      className="flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-xl bg-emerald-700 px-4 text-xs font-extrabold text-white shadow-sm transition-colors hover:bg-emerald-800 active:scale-[0.98]"
+                    >
+                      <Download className="h-4 w-4 shrink-0" />
+                      <span>ফোনে ডাউনলোড করুন</span>
+                    </a>
+                    {isWebShareFilesSupported(
+                      savedDownload.fileName,
+                      savedDownload.mimeType,
+                      savedDownload.blob
+                    ) && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleShareFile(
+                            savedDownload.blob,
+                            savedDownload.fileName,
+                            savedDownload.label,
+                            savedDownload.mimeType
+                          )
+                        }
+                        className="flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-xl border-2 border-emerald-600 bg-white px-4 text-xs font-extrabold text-emerald-900 shadow-sm transition-colors hover:bg-emerald-100 active:scale-[0.98]"
+                      >
+                        <Share2 className="h-4 w-4 shrink-0" />
+                        <span>শেয়ার / ফোনে সেভ</span>
+                      </button>
+                    )}
+                  </div>
+
+                  <p className="text-[11px] leading-relaxed text-emerald-900">
+                    ডাউনলোড শুরু না হলে <strong>শেয়ার / ফোনে সেভ</strong> চাপুন (Drive/Files-এ সেভ করুন) অথবা উপরের প্লেয়ারের (⋮) থেকে Download দিন।
+                  </p>
                 </div>
               )}
 

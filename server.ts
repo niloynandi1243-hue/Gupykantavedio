@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { GoogleGenAI } from '@google/genai';
+import { MsEdgeTTS, OUTPUT_FORMAT } from 'msedge-tts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -195,17 +196,48 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function isDailyQuotaError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+  return /per day|daily|limit:\s*\d+/i.test(msg);
+}
+
+function parseRetryWaitMs(err: unknown): number {
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+  const h = msg.match(/(\d+)\s*h/i);
+  const m = msg.match(/(\d+)\s*m/i);
+  const s = msg.match(/(\d+)\s*s/i);
+  const totalMs =
+    (h ? Number(h[1]) * 3600000 : 0) +
+    (m ? Number(m[1]) * 60000 : 0) +
+    (s ? Number(s[1]) * 1000 : 0);
+  if (totalMs > 0 && totalMs <= 48 * 3600000) return totalMs;
+  return 60 * 60 * 1000;
+}
+
+function formatRetryWaitBn(err: unknown): string {
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+  const h = msg.match(/(\d+)\s*h/i)?.[1];
+  const m = msg.match(/(\d+)\s*m/i)?.[1];
+  const bn = (n: string) => n.replace(/\d/g, (d) => '০১২৩৪৫৬৭৮৯'[Number(d)]);
+  if (h && m) return `${bn(h)} ঘণ্টা ${bn(m)} মিনিট`;
+  if (h) return `${bn(h)} ঘণ্টা`;
+  if (m) return `${bn(m)} মিনিট`;
+  return 'কিছু ঘণ্টা';
+}
+
 async function withRetry<T>(fn: () => Promise<T>): Promise<T> {
   let lastErr: unknown;
-  for (let attempt = 0; attempt < 3; attempt++) {
+  for (let attempt = 0; attempt < 2; attempt++) {
     try {
       return await fn();
     } catch (err) {
       lastErr = err;
       const status = extractStatusCode(err);
-      const retryable = status === 429 || status === 500 || status === 502 || status === 503;
-      if (!retryable || attempt === 2) throw err;
-      await sleep(750 * (attempt + 1));
+      // Never retry daily quota exhaustion — failing immediately avoids 30-99s browser stalls!
+      if (status === 429 || isDailyQuotaError(err)) throw err;
+      const retryable = status === 500 || status === 502 || status === 503;
+      if (!retryable || attempt === 1) throw err;
+      await sleep(600 * (attempt + 1));
     }
   }
   throw lastErr;
@@ -217,72 +249,566 @@ interface MultiSegmentInput {
   style: string;
 }
 
-async function synthesizeSingleSpeaker(text: string, voice: string, style: string, expressive: boolean) {
-  const model = expressive ? 'gemini-3.8-flash-tts' : 'gemini-3.8-flash-lite-tts';
-  const interaction = await audioAi.interactions.create({
-    model,
-    input: [
-      {
-        type: 'text',
-        text,
-        annotations: [
-          {
-            type: 'speech_metadata',
-            style,
-          },
-        ],
-      },
-    ],
-    response_format: { type: 'audio' },
-    generation_config: {
-      speech_config: [
-        {
-          language: 'bn-BD',
-          voice,
-        },
-      ],
-    },
-    store: false,
+// Per-model daily quota cache so once a Free Tier daily cap (10 req/day) hits,
+// subsequent requests return an honest Bengali message in <5ms instead of stalling 32-99s!
+const modelExhaustedUntil: Record<string, { until: number; waitLabel: string }> = {};
+let flashTtsCooldownUntil = process.env.ENABLE_FLASH_TTS === 'true' ? 0 : Number.MAX_SAFE_INTEGER;
+
+function parseWavPcm(base64: string): { sampleRate: number; pcm: Buffer } | null {
+  try {
+    const buf = Buffer.from(base64, 'base64');
+    if (buf.length < 44) return null;
+    if (buf.toString('ascii', 0, 4) !== 'RIFF' || buf.toString('ascii', 8, 12) !== 'WAVE') {
+      return null;
+    }
+    let offset = 12;
+    let sampleRate = 24000;
+    let channels = 1;
+    let bitsPerSample = 16;
+    let dataStart = -1;
+    let dataSize = 0;
+    while (offset + 8 <= buf.length) {
+      const id = buf.toString('ascii', offset, offset + 4);
+      const size = buf.readUInt32LE(offset + 4);
+      const bodyStart = offset + 8;
+      if (id === 'fmt ' && size >= 16 && bodyStart + 16 <= buf.length) {
+        channels = buf.readUInt16LE(bodyStart + 2);
+        sampleRate = buf.readUInt32LE(bodyStart + 4);
+        bitsPerSample = buf.readUInt16LE(bodyStart + 14);
+      } else if (id === 'data') {
+        dataStart = bodyStart;
+        dataSize = Math.min(size, buf.length - bodyStart);
+        break;
+      }
+      offset = bodyStart + size + (size % 2);
+    }
+    if (dataStart < 0 || dataSize <= 0 || bitsPerSample !== 16) return null;
+    let pcm = buf.subarray(dataStart, dataStart + dataSize);
+    if (channels === 2) {
+      const frames = Math.floor(pcm.length / 4);
+      const mono = Buffer.allocUnsafe(frames * 2);
+      for (let i = 0; i < frames; i++) {
+        const l = pcm.readInt16LE(i * 4);
+        const r = pcm.readInt16LE(i * 4 + 2);
+        mono.writeInt16LE(Math.round((l + r) / 2), i * 2);
+      }
+      pcm = mono;
+    }
+    return { sampleRate, pcm };
+  } catch {
+    return null;
+  }
+}
+
+function concatWavBase64(chunks: string[], gapMs = 260): { data: string; mimeType: string } {
+  const parsed = chunks.map(parseWavPcm).filter((p): p is { sampleRate: number; pcm: Buffer } => Boolean(p));
+  if (parsed.length === 0) throw new Error('EMPTY_AUDIO');
+  if (parsed.length === 1) return { data: chunks[0], mimeType: 'audio/wav' };
+
+  const sampleRate = parsed[0].sampleRate;
+  const gapBytes = Math.floor((sampleRate * gapMs) / 1000) * 2;
+  const gapBuf = Buffer.alloc(gapBytes);
+
+  // Resample linearly if a later chunk has a different rate
+  const normalized = parsed.map((item) => {
+    if (item.sampleRate === sampleRate) return item.pcm;
+    const inFrames = Math.floor(item.pcm.length / 2);
+    const ratio = item.sampleRate / sampleRate;
+    const outFrames = Math.max(1, Math.round(inFrames / ratio));
+    const out = Buffer.allocUnsafe(outFrames * 2);
+    for (let i = 0; i < outFrames; i++) {
+      const idx = Math.min(inFrames - 1, Math.floor(i * ratio));
+      out.writeInt16LE(item.pcm.readInt16LE(idx * 2), i * 2);
+    }
+    return out;
   });
 
-  const audio = interaction.output_audio;
-  if (!audio?.data) throw new Error('EMPTY_AUDIO');
-  return { data: audio.data, mimeType: audio.mime_type || 'audio/wav' };
+  let totalDataBytes = 0;
+  for (let i = 0; i < normalized.length; i++) {
+    totalDataBytes += normalized[i].length;
+    if (i < normalized.length - 1) totalDataBytes += gapBuf.length;
+  }
+
+  const header = Buffer.alloc(44);
+  header.write('RIFF', 0, 'ascii');
+  header.writeUInt32LE(36 + totalDataBytes, 4);
+  header.write('WAVE', 8, 'ascii');
+  header.write('fmt ', 12, 'ascii');
+  header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(1, 20);
+  header.writeUInt16LE(1, 22);
+  header.writeUInt32LE(sampleRate, 24);
+  header.writeUInt32LE(sampleRate * 2, 28);
+  header.writeUInt16LE(2, 32);
+  header.writeUInt16LE(16, 34);
+  header.write('data', 36, 'ascii');
+  header.writeUInt32LE(totalDataBytes, 40);
+
+  const parts: Buffer[] = [header];
+  for (let i = 0; i < normalized.length; i++) {
+    parts.push(normalized[i]);
+    if (i < normalized.length - 1) parts.push(gapBuf);
+  }
+  return { data: Buffer.concat(parts).toString('base64'), mimeType: 'audio/wav' };
+}
+
+function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      const err = new Error(`${label}_TIMEOUT`) as Error & { status?: number };
+      err.status = 503;
+      reject(err);
+    }, ms);
+    promise.then(
+      (v) => {
+        clearTimeout(timer);
+        resolve(v);
+      },
+      (e) => {
+        clearTimeout(timer);
+        reject(e);
+      }
+    );
+  });
+}
+
+async function callSingleTtsModel(
+  model: 'gemini-3.8-flash-lite-tts' | 'gemini-3.8-flash-tts',
+  text: string,
+  voice: string,
+  style: string
+) {
+  const cachedLimit = modelExhaustedUntil[model];
+  if (cachedLimit && Date.now() < cachedLimit.until) {
+    const err = new Error(
+      `429 Rate limit exceeded for model ${model} (limit: 10 requests per day on Free Tier). Retry in ${cachedLimit.waitLabel}.`
+    ) as Error & { status?: number };
+    err.status = 429;
+    throw err;
+  }
+
+  try {
+    const interaction = await withTimeout(
+      audioAi.interactions.create({
+        model,
+        input: [
+          {
+            type: 'text',
+            text,
+            annotations: [
+              {
+                type: 'speech_metadata',
+                style,
+              },
+            ],
+          },
+        ],
+        response_format: { type: 'audio' },
+        generation_config: {
+          speech_config: [
+            {
+              language: 'bn-BD',
+              voice,
+            },
+          ],
+        },
+        store: false,
+      }),
+      12000,
+      'GEMINI_TTS'
+    );
+
+    const audio = interaction.output_audio;
+    if (!audio?.data) throw new Error('EMPTY_AUDIO');
+    return { data: audio.data, mimeType: audio.mime_type || 'audio/wav' };
+  } catch (err) {
+    if (isDailyQuotaError(err)) {
+      modelExhaustedUntil[model] = {
+        until: Date.now() + parseRetryWaitMs(err),
+        waitLabel: formatRetryWaitBn(err),
+      };
+    } else if (err instanceof Error && err.message === 'GEMINI_TTS_TIMEOUT') {
+      // Short 10-minute cooldown when Gemini hangs (almost always upstream 429 retry loop)
+      modelExhaustedUntil[model] = {
+        until: Date.now() + 10 * 60 * 1000,
+        waitLabel: '১০ মিনিট',
+      };
+    }
+    throw err;
+  }
+}
+
+async function synthesizeSingleSpeaker(text: string, voice: string, style: string, expressive: boolean) {
+  // Prefer fast, reliable gemini-3.8-flash-lite-tts so Bengali audio completes in ~2s!
+  // Only try gemini-3.8-flash-tts if explicitly expressive AND not in rate-limit cooldown,
+  // with instant fallback to flash-lite-tts on any 429/5xx error (never stalls 100s!).
+  if (expressive && Date.now() >= flashTtsCooldownUntil) {
+    try {
+      return await callSingleTtsModel('gemini-3.8-flash-tts', text, voice, style);
+    } catch (err) {
+      const status = extractStatusCode(err);
+      if (status === 429 || status === 503 || status === 500 || status === 502) {
+        flashTtsCooldownUntil = Date.now() + 10 * 60 * 1000;
+        console.warn('[TTS] flash-tts rate-limited/unavailable, switching to flash-lite-tts for 10m');
+      } else {
+        throw err;
+      }
+    }
+  }
+  return await withRetry(() =>
+    callSingleTtsModel('gemini-3.8-flash-lite-tts', text, voice, style)
+  );
+}
+
+async function synthesizeMultiSpeakerLite(
+  segments: MultiSegmentInput[],
+  speakerVoiceMap: Record<string, string>
+) {
+  // Group consecutive segments belonging to the same speaker to minimize calls & preserve flow
+  const grouped: Array<{ speaker: string; text: string; style: string }> = [];
+  for (const seg of segments) {
+    const prev = grouped[grouped.length - 1];
+    if (prev && prev.speaker === seg.speaker && prev.text.length + seg.text.length < 700) {
+      prev.text = `${prev.text}\n\n${seg.text}`;
+    } else {
+      grouped.push({ ...seg });
+    }
+  }
+
+  const audioChunks: string[] = [];
+  for (const grp of grouped) {
+    const voice = speakerVoiceMap[grp.speaker] ?? 'Kore';
+    const res = await withRetry(() =>
+      callSingleTtsModel('gemini-3.8-flash-lite-tts', grp.text, voice, grp.style)
+    );
+    audioChunks.push(res.data);
+  }
+  return concatWavBase64(audioChunks, 260);
 }
 
 async function synthesizeMultiSpeaker(
   segments: MultiSegmentInput[],
   speakers: Array<{ speaker: string; voice: string }>
 ) {
-  const interaction = await audioAi.interactions.create({
-    model: 'gemini-3.8-flash-tts',
-    input: segments.map((seg) => ({
-      type: 'text' as const,
-      text: `${seg.speaker}: ${seg.text}`,
-      annotations: [
-        {
-          type: 'speech_metadata' as const,
-          speaker: seg.speaker,
-          style: seg.style,
-        },
-      ],
-    })),
-    response_format: { type: 'audio' },
-    generation_config: {
-      speech_config: {
-        speakers: speakers.map((sp) => ({
-          speaker: sp.speaker,
-          voice: sp.voice,
-          language: 'bn-BD',
-        })),
-      },
-    },
-    store: false,
-  });
+  const model = 'gemini-3.8-flash-tts';
+  const cachedLimit = modelExhaustedUntil[model];
+  if (cachedLimit && Date.now() < cachedLimit.until) {
+    const err = new Error(
+      `429 Rate limit exceeded for model ${model} (limit: 10 requests per day on Free Tier). Retry in ${cachedLimit.waitLabel}.`
+    ) as Error & { status?: number };
+    err.status = 429;
+    throw err;
+  }
 
-  const audio = interaction.output_audio;
-  if (!audio?.data) throw new Error('EMPTY_AUDIO');
-  return { data: audio.data, mimeType: audio.mime_type || 'audio/wav' };
+  try {
+    const interaction = await audioAi.interactions.create({
+      model,
+      input: segments.map((seg) => ({
+        type: 'text' as const,
+        text: `${seg.speaker}: ${seg.text}`,
+        annotations: [
+          {
+            type: 'speech_metadata' as const,
+            speaker: seg.speaker,
+            style: seg.style,
+          },
+        ],
+      })),
+      response_format: { type: 'audio' },
+      generation_config: {
+        speech_config: {
+          speakers: speakers.map((sp) => ({
+            speaker: sp.speaker,
+            voice: sp.voice,
+          })),
+        },
+      },
+      store: false,
+    });
+
+    const audio = interaction.output_audio;
+    if (!audio?.data) throw new Error('EMPTY_AUDIO');
+    return { data: audio.data, mimeType: audio.mime_type || 'audio/wav' };
+  } catch (err) {
+    if (isDailyQuotaError(err)) {
+      modelExhaustedUntil[model] = {
+        until: Date.now() + parseRetryWaitMs(err),
+        waitLabel: formatRetryWaitBn(err),
+      };
+    }
+    throw err;
+  }
+}
+
+function escapeXml(raw: string): string {
+  return raw
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+interface NeuralVoiceConfig {
+  voice: string;
+  locale: string;
+  fallbackVoice: string;
+  fallbackLocale: string;
+  baseRate: number;
+  basePitch: number;
+}
+
+const NEURAL_SPEAKER_MAP: Record<string, NeuralVoiceConfig> = {
+  narrator: {
+    voice: 'bn-IN-TanishaaNeural',
+    locale: 'bn-IN',
+    fallbackVoice: 'bn-BD-NabanitaNeural',
+    fallbackLocale: 'bn-BD',
+    baseRate: 0,
+    basePitch: 0,
+  },
+  rafi: {
+    voice: 'bn-IN-BashkarNeural',
+    locale: 'bn-IN',
+    fallbackVoice: 'bn-BD-PradeepNeural',
+    fallbackLocale: 'bn-BD',
+    baseRate: 4,
+    basePitch: 4,
+  },
+  mina: {
+    voice: 'bn-IN-TanishaaNeural',
+    locale: 'bn-IN',
+    fallbackVoice: 'bn-BD-NabanitaNeural',
+    fallbackLocale: 'bn-BD',
+    baseRate: 2,
+    basePitch: 4,
+  },
+  dadu: {
+    voice: 'bn-IN-BashkarNeural',
+    locale: 'bn-IN',
+    fallbackVoice: 'bn-BD-PradeepNeural',
+    fallbackLocale: 'bn-BD',
+    baseRate: -8,
+    basePitch: -8,
+  },
+  vet: {
+    voice: 'bn-IN-BashkarNeural',
+    locale: 'bn-IN',
+    fallbackVoice: 'bn-BD-PradeepNeural',
+    fallbackLocale: 'bn-BD',
+    baseRate: 0,
+    basePitch: -2,
+  },
+};
+
+const NEURAL_API_VOICE_MAP: Record<string, NeuralVoiceConfig> = {
+  Kore: NEURAL_SPEAKER_MAP.narrator,
+  Zephyr: {
+    voice: 'bn-IN-TanishaaNeural',
+    locale: 'bn-IN',
+    fallbackVoice: 'bn-BD-NabanitaNeural',
+    fallbackLocale: 'bn-BD',
+    baseRate: 4,
+    basePitch: 6,
+  },
+  Puck: NEURAL_SPEAKER_MAP.rafi,
+  Charon: NEURAL_SPEAKER_MAP.dadu,
+  Fenrir: {
+    voice: 'bn-IN-BashkarNeural',
+    locale: 'bn-IN',
+    fallbackVoice: 'bn-BD-PradeepNeural',
+    fallbackLocale: 'bn-BD',
+    baseRate: -2,
+    basePitch: -6,
+  },
+};
+
+function styleToProsodyOffset(style: string): { rateDelta: number; pitchDelta: number } {
+  const s = style.toLowerCase();
+  let rateDelta = 0;
+  let pitchDelta = 0;
+  if (/slow|measured|gentle|soft|sad|sorrow|grief|regret|wistful|heartbroken/.test(s)) rateDelta -= 8;
+  if (/brisk|fast|energetic|lively|excited|punchy|playful/.test(s)) rateDelta += 8;
+  if (/deep|husky|authoritative|wise|older|grandfather|grave/.test(s)) pitchDelta -= 5;
+  if (/bright|sweet|youthful|young|children|cheerful|smiling/.test(s)) pitchDelta += 4;
+  if (/sad|sorrow|regret|whisper|hushed/.test(s)) pitchDelta -= 3;
+  return { rateDelta, pitchDelta };
+}
+
+async function runEdgeTtsOnce(
+  text: string,
+  voice: string,
+  locale: string,
+  rateStr?: string,
+  pitchStr?: string
+): Promise<Buffer> {
+  const tts = new MsEdgeTTS();
+  try {
+    await tts.setMetadata(voice, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3, {
+      voiceLocale: locale,
+    });
+    const safeText = escapeXml(text.replace(/\s+/g, ' ').trim());
+    const opts = rateStr && pitchStr ? { rate: rateStr, pitch: pitchStr } : undefined;
+    const { audioStream } = opts ? tts.toStream(safeText, opts) : tts.toStream(safeText);
+    const chunks: Buffer[] = [];
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('EDGE_TTS_TIMEOUT')), 20000);
+      audioStream.on('data', (d: Buffer) => chunks.push(d));
+      audioStream.on('end', () => {
+        clearTimeout(timer);
+        resolve();
+      });
+      audioStream.on('error', (err: Error) => {
+        clearTimeout(timer);
+        reject(err);
+      });
+    });
+    const out = Buffer.concat(chunks);
+    if (out.length < 400) throw new Error('EDGE_TTS_EMPTY');
+    return out;
+  } finally {
+    try {
+      tts.close();
+    } catch {
+      // ignore close errors
+    }
+  }
+}
+
+function splitForFreeTts(text: string, maxLen = 175): string[] {
+  const normalized = text.replace(/\n+/g, '। ').replace(/\s+/g, ' ').trim();
+  if (!normalized) return [];
+  if (normalized.length <= maxLen) return [normalized];
+  const sentences = normalized.split(/(?<=[।?!.,;])\s+/);
+  const out: string[] = [];
+  let cur = '';
+  for (const part of sentences) {
+    if (!part) continue;
+    if (cur && cur.length + part.length + 1 > maxLen) {
+      out.push(cur.trim());
+      cur = part;
+    } else {
+      cur = cur ? `${cur} ${part}` : part;
+    }
+  }
+  if (cur.trim()) out.push(cur.trim());
+  return out.flatMap((seg) => {
+    if (seg.length <= maxLen) return [seg];
+    const words = seg.split(' ');
+    const sub: string[] = [];
+    let buf = '';
+    for (const w of words) {
+      if (buf && buf.length + w.length + 1 > maxLen) {
+        sub.push(buf);
+        buf = w;
+      } else {
+        buf = buf ? `${buf} ${w}` : w;
+      }
+    }
+    if (buf) sub.push(buf);
+    return sub;
+  });
+}
+
+async function synthesizeGoogleTranslateFallback(text: string): Promise<Buffer> {
+  const chunks = splitForFreeTts(text, 175);
+  const mp3Parts: Buffer[] = [];
+  for (const chunk of chunks) {
+    const url = `https://translate.google.com/translate_tts?ie=UTF-8&tl=bn&client=tw-ob&q=${encodeURIComponent(
+      chunk
+    )}`;
+    const resp = await fetch(url, {
+      headers: {
+        'User-Agent':
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36',
+      },
+    });
+    if (!resp.ok) throw new Error(`GTTS_HTTP_${resp.status}`);
+    const arr = Buffer.from(await resp.arrayBuffer());
+    if (arr.length < 200) throw new Error('GTTS_EMPTY');
+    mp3Parts.push(arr);
+  }
+  return Buffer.concat(mp3Parts);
+}
+
+async function synthesizeFreeNeuralBengali(
+  text: string,
+  cfg: NeuralVoiceConfig,
+  style: string
+): Promise<{ data: string; mimeType: string; provider: 'neural_free' | 'gtts_free' }> {
+  const { rateDelta, pitchDelta } = styleToProsodyOffset(style);
+  const ratePct = Math.max(-22, Math.min(22, cfg.baseRate + rateDelta));
+  const pitchHz = Math.max(-14, Math.min(12, cfg.basePitch + pitchDelta));
+  const rateStr = `${ratePct >= 0 ? '+' : ''}${ratePct}%`;
+  const pitchStr = `${pitchHz >= 0 ? '+' : ''}${pitchHz}Hz`;
+
+  // Split very long passages into ~450-char slices for stable WebSocket synthesis
+  const slices = splitForFreeTts(text, 450);
+  const audioParts: Buffer[] = [];
+
+  try {
+    for (const slice of slices) {
+      let buf: Buffer | null = null;
+      const attempts: Array<() => Promise<Buffer>> = [
+        () => runEdgeTtsOnce(slice, cfg.voice, cfg.locale, rateStr, pitchStr),
+        () => runEdgeTtsOnce(slice, cfg.voice, cfg.locale),
+        () => runEdgeTtsOnce(slice, cfg.fallbackVoice, cfg.fallbackLocale),
+      ];
+      let lastErr: unknown;
+      for (const fn of attempts) {
+        try {
+          buf = await fn();
+          break;
+        } catch (err) {
+          lastErr = err;
+        }
+      }
+      if (!buf) throw lastErr ?? new Error('EDGE_ALL_FAILED');
+      audioParts.push(buf);
+    }
+    return {
+      data: Buffer.concat(audioParts).toString('base64'),
+      mimeType: 'audio/mpeg',
+      provider: 'neural_free',
+    };
+  } catch (edgeErr) {
+    console.warn('[Free Neural TTS fallback -> gTTS]', edgeErr instanceof Error ? edgeErr.message : String(edgeErr));
+    const gttsBuf = await synthesizeGoogleTranslateFallback(text);
+    return {
+      data: gttsBuf.toString('base64'),
+      mimeType: 'audio/mpeg',
+      provider: 'gtts_free',
+    };
+  }
+}
+
+async function synthesizeFreeMultiSpeaker(
+  segments: MultiSegmentInput[]
+): Promise<{ data: string; mimeType: string; provider: 'neural_free' | 'gtts_free' }> {
+  // Group consecutive same-speaker turns so conversation stays smooth and fast
+  const grouped: Array<{ speaker: string; text: string; style: string }> = [];
+  for (const seg of segments) {
+    const prev = grouped[grouped.length - 1];
+    if (prev && prev.speaker === seg.speaker && prev.text.length + seg.text.length < 480) {
+      prev.text = `${prev.text} ${seg.text}`;
+    } else {
+      grouped.push({ ...seg });
+    }
+  }
+
+  const parts: Buffer[] = [];
+  let usedProvider: 'neural_free' | 'gtts_free' = 'neural_free';
+  for (const grp of grouped) {
+    const cfg = NEURAL_SPEAKER_MAP[grp.speaker] ?? NEURAL_SPEAKER_MAP.narrator;
+    const res = await synthesizeFreeNeuralBengali(grp.text, cfg, grp.style);
+    if (res.provider === 'gtts_free') usedProvider = 'gtts_free';
+    parts.push(Buffer.from(res.data, 'base64'));
+  }
+  return {
+    data: Buffer.concat(parts).toString('base64'),
+    mimeType: 'audio/mpeg',
+    provider: usedProvider,
+  };
 }
 
 async function startServer() {
@@ -359,7 +885,7 @@ Then for each numbered line return an item in "directions" with:
           model: 'gemini-3.5-flash-lite',
           input: `Analyze these Bengali lines and return the JSON object with hookText and directions:\n\n${numbered}`,
           system_instruction: systemInstruction,
-          generation_config: { thinking_level: 'low' },
+          generation_config: { thinking_level: 'minimal' },
           response_format: {
             type: 'text',
             mime_type: 'application/json',
@@ -584,14 +1110,6 @@ Then for each numbered line return an item in "directions" with:
    * - Multi-speaker mode (`gemini-3.8-flash-tts` where narrator, Rafi, Mina, and Dadu speak with distinct voices & emotions!)
    */
   app.post('/api/tts', async (req: Request, res: Response) => {
-    if (!process.env.GEMINI_API_KEY) {
-      res.status(503).json({
-        error:
-          'সার্ভারে ভয়েস API কী সেট করা নেই। Settings > Secrets প্যানেলে GEMINI_API_KEY যাচাই করুন।',
-      });
-      return;
-    }
-
     const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
     if (!checkRateLimit(clientIp)) {
       res.status(429).json({
@@ -601,132 +1119,167 @@ Then for each numbered line return an item in "directions" with:
     }
 
     const mode = req.body?.mode === 'multi' ? 'multi' : 'single';
+    const hasGeminiKey = Boolean(process.env.GEMINI_API_KEY);
 
-    try {
-      if (mode === 'multi') {
-        const rawSegments = Array.isArray(req.body?.segments) ? req.body.segments : [];
-        const segments: MultiSegmentInput[] = rawSegments
-          .slice(0, MAX_MULTI_SEGMENTS)
-          .map((s: unknown) => {
-            const obj = (s && typeof s === 'object' ? s : {}) as Record<string, unknown>;
-            const speaker =
-              typeof obj.speaker === 'string' && ALLOWED_SPEAKERS.has(obj.speaker)
-                ? obj.speaker
-                : 'narrator';
-            const text = typeof obj.text === 'string' ? sanitizeText(obj.text) : '';
-            const style =
-              typeof obj.style === 'string' && obj.style.trim()
-                ? sanitizeText(obj.style).slice(0, 420)
-                : 'Warm, expressive Bangladeshi Bengali storytelling with natural emotion.';
-            return { speaker, text, style };
-          })
-          .filter((s: MultiSegmentInput) => s.text.length > 0);
+    if (mode === 'multi') {
+      const rawSegments = Array.isArray(req.body?.segments) ? req.body.segments : [];
+      const segments: MultiSegmentInput[] = rawSegments
+        .slice(0, MAX_MULTI_SEGMENTS)
+        .map((s: unknown) => {
+          const obj = (s && typeof s === 'object' ? s : {}) as Record<string, unknown>;
+          const speaker =
+            typeof obj.speaker === 'string' && ALLOWED_SPEAKERS.has(obj.speaker)
+              ? obj.speaker
+              : 'narrator';
+          const text = typeof obj.text === 'string' ? sanitizeText(obj.text) : '';
+          const style =
+            typeof obj.style === 'string' && obj.style.trim()
+              ? sanitizeText(obj.style).slice(0, 420)
+              : 'Warm, expressive Bangladeshi Bengali storytelling with natural emotion.';
+          return { speaker, text, style };
+        })
+        .filter((s: MultiSegmentInput) => s.text.length > 0);
 
-        if (segments.length === 0) {
-          res.status(400).json({ error: 'ভয়েস তৈরির জন্য বাংলা লেখা দিন।' });
-          return;
-        }
-        const totalChars = segments.reduce((sum, s) => sum + s.text.length, 0);
-        if (totalChars > MAX_CHUNK_CHARS) {
-          res.status(400).json({ error: `একটি অংশে সর্বোচ্চ ${MAX_CHUNK_CHARS} অক্ষর পাঠানো যায়।` });
-          return;
-        }
-
-        const speakerVoiceMap: Record<string, string> = {
-          narrator: 'Kore',
-          rafi: 'Puck',
-          mina: 'Zephyr',
-          dadu: 'Charon',
-          vet: 'Fenrir',
-        };
-        if (req.body?.speakerVoices && typeof req.body.speakerVoices === 'object') {
-          const custom = req.body.speakerVoices as Record<string, unknown>;
-          for (const sp of Object.keys(speakerVoiceMap)) {
-            const v = custom[sp];
-            if (typeof v === 'string' && ALLOWED_VOICES.has(v)) {
-              speakerVoiceMap[sp] = v;
-            }
-          }
-        }
-
-        const uniqueSpeakerIds = Array.from(new Set(segments.map((s) => s.speaker)));
-        const result =
-          uniqueSpeakerIds.length === 1
-            ? await withRetry(() =>
-                synthesizeSingleSpeaker(
-                  segments.map((s) => s.text).join('\n\n'),
-                  speakerVoiceMap[uniqueSpeakerIds[0]] ?? 'Kore',
-                  `${segments[0].style} Leave a clear natural pause at every paragraph break.`,
-                  true
-                )
-              )
-            : await withRetry(() =>
-                synthesizeMultiSpeaker(
-                  segments,
-                  uniqueSpeakerIds.map((sp) => ({
-                    speaker: sp,
-                    voice: speakerVoiceMap[sp] ?? 'Kore',
-                  }))
-                )
-              );
-
-        res.json({
-          audioBase64: result.data,
-          mimeType: result.mimeType,
-        });
-        return;
-      }
-
-      // Single-speaker mode
-      const rawText = typeof req.body?.text === 'string' ? req.body.text : '';
-      const text = sanitizeMultilineText(rawText);
-      if (!text) {
+      if (segments.length === 0) {
         res.status(400).json({ error: 'ভয়েস তৈরির জন্য বাংলা লেখা দিন।' });
         return;
       }
-      if (text.length > MAX_CHUNK_CHARS) {
-        res.status(400).json({
-          error: `একটি অংশে সর্বোচ্চ ${MAX_CHUNK_CHARS} অক্ষর পাঠানো যায়।`,
-        });
+      const totalChars = segments.reduce((sum, s) => sum + s.text.length, 0);
+      if (totalChars > MAX_CHUNK_CHARS) {
+        res.status(400).json({ error: `একটি অংশে সর্বোচ্চ ${MAX_CHUNK_CHARS} অক্ষর পাঠানো যায়।` });
         return;
       }
 
-      const rawVoice = typeof req.body?.voice === 'string' ? req.body.voice : 'Kore';
-      const voice = ALLOWED_VOICES.has(rawVoice) ? rawVoice : 'Kore';
-      const expressive = Boolean(req.body?.expressive);
+      const speakerVoiceMap: Record<string, string> = {
+        narrator: 'Kore',
+        rafi: 'Puck',
+        mina: 'Zephyr',
+        dadu: 'Charon',
+        vet: 'Fenrir',
+      };
+      if (req.body?.speakerVoices && typeof req.body.speakerVoices === 'object') {
+        const custom = req.body.speakerVoices as Record<string, unknown>;
+        for (const sp of Object.keys(speakerVoiceMap)) {
+          const v = custom[sp];
+          if (typeof v === 'string' && ALLOWED_VOICES.has(v)) {
+            speakerVoiceMap[sp] = v;
+          }
+        }
+      }
 
-      const rawStyle = typeof req.body?.style === 'string' ? req.body.style.trim() : '';
-      const style =
-        rawStyle.length > 0 && rawStyle.length <= 420
-          ? sanitizeText(rawStyle)
-          : rawStyle.length > 420
-          ? sanitizeText(rawStyle).slice(0, 420)
-          : 'Warm, natural, expressive Bangladeshi Bengali storyteller speaking clearly at a gentle, engaging pace.';
+      const uniqueSpeakerIds = Array.from(new Set(segments.map((s) => s.speaker)));
 
-      const result = await withRetry(() => synthesizeSingleSpeaker(text, voice, style, expressive));
+      // Try Gemini first when key is set and quota is available; auto-fallback to FREE unlimited Neural Bengali!
+      if (hasGeminiKey) {
+        try {
+          let result: { data: string; mimeType: string };
+          if (uniqueSpeakerIds.length === 1) {
+            result = await synthesizeSingleSpeaker(
+              segments.map((s) => s.text).join('\n\n'),
+              speakerVoiceMap[uniqueSpeakerIds[0]] ?? 'Kore',
+              `${segments[0].style} Leave a clear natural pause at every paragraph break.`,
+              false
+            );
+          } else {
+            try {
+              if (Date.now() < flashTtsCooldownUntil) {
+                throw Object.assign(new Error('COOLDOWN'), { status: 429 });
+              }
+              result = await synthesizeMultiSpeaker(
+                segments,
+                uniqueSpeakerIds.map((sp) => ({
+                  speaker: sp,
+                  voice: speakerVoiceMap[sp] ?? 'Kore',
+                }))
+              );
+            } catch (multiErr) {
+              const st = extractStatusCode(multiErr);
+              if (st === 429 || st === 503 || st === 500 || st === 502) {
+                flashTtsCooldownUntil = Date.now() + 10 * 60 * 1000;
+              }
+              result = await synthesizeMultiSpeakerLite(segments, speakerVoiceMap);
+            }
+          }
+          res.json({
+            audioBase64: result.data,
+            mimeType: result.mimeType,
+            provider: 'gemini',
+          });
+          return;
+        } catch (gemErr) {
+          console.warn('[TTS multi -> free Neural backup]', gemErr instanceof Error ? gemErr.message : String(gemErr));
+        }
+      }
+
+      try {
+        const backup = await synthesizeFreeMultiSpeaker(segments);
+        res.json({
+          audioBase64: backup.data,
+          mimeType: backup.mimeType,
+          provider: backup.provider,
+        });
+        return;
+      } catch (err) {
+        console.error('[TTS backup error]', err instanceof Error ? err.message : String(err));
+        res.status(502).json({
+          error: 'ভয়েস তৈরি করা যায়নি। অনুগ্রহ করে একটু পর আবার চেষ্টা করুন অথবা মাইক/MP3 ব্যবহার করুন।',
+        });
+        return;
+      }
+    }
+
+    // Single-speaker mode
+    const rawText = typeof req.body?.text === 'string' ? req.body.text : '';
+    const text = sanitizeMultilineText(rawText);
+    if (!text) {
+      res.status(400).json({ error: 'ভয়েস তৈরির জন্য বাংলা লেখা দিন।' });
+      return;
+    }
+    if (text.length > MAX_CHUNK_CHARS) {
+      res.status(400).json({
+        error: `একটি অংশে সর্বোচ্চ ${MAX_CHUNK_CHARS} অক্ষর পাঠানো যায়।`,
+      });
+      return;
+    }
+
+    const rawVoice = typeof req.body?.voice === 'string' ? req.body.voice : 'Kore';
+    const voice = ALLOWED_VOICES.has(rawVoice) ? rawVoice : 'Kore';
+    const expressive = Boolean(req.body?.expressive);
+
+    const rawStyle = typeof req.body?.style === 'string' ? req.body.style.trim() : '';
+    const style =
+      rawStyle.length > 0 && rawStyle.length <= 420
+        ? sanitizeText(rawStyle)
+        : rawStyle.length > 420
+        ? sanitizeText(rawStyle).slice(0, 420)
+        : 'Warm, natural, expressive Bangladeshi Bengali storyteller speaking clearly at a gentle, engaging pace.';
+
+    if (hasGeminiKey) {
+      try {
+        const result = await synthesizeSingleSpeaker(text, voice, style, expressive);
+        res.json({
+          audioBase64: result.data,
+          mimeType: result.mimeType,
+          provider: 'gemini',
+        });
+        return;
+      } catch (gemErr) {
+        console.warn('[TTS single -> free Neural backup]', gemErr instanceof Error ? gemErr.message : String(gemErr));
+      }
+    }
+
+    try {
+      const cfg = NEURAL_API_VOICE_MAP[voice] ?? NEURAL_SPEAKER_MAP.narrator;
+      const backup = await synthesizeFreeNeuralBengali(text, cfg, style);
       res.json({
-        audioBase64: result.data,
-        mimeType: result.mimeType,
+        audioBase64: backup.data,
+        mimeType: backup.mimeType,
+        provider: backup.provider,
       });
     } catch (err) {
-      const status = extractStatusCode(err);
-      if (status === 403 || status === 400) {
-        res.status(status).json({
-          error:
-            'ভয়েস তৈরিতে API কী বা অনুমতির সমস্যা হয়েছে। Settings > Secrets প্যানেল যাচাই করুন।',
-        });
-        return;
-      }
-      if (status === 429) {
-        res.status(429).json({
-          error:
-            'ভয়েস সার্ভিসের সীমা সাময়িকভাবে পূর্ণ হয়েছে। কিছুক্ষণ পরে আবার চেষ্টা করুন।',
-        });
-        return;
-      }
-      console.error('[TTS error]', err instanceof Error ? err.message : String(err));
+      console.error('[TTS backup error]', err instanceof Error ? err.message : String(err));
       res.status(502).json({
-        error: 'বাংলা AI ভয়েস তৈরি করা যায়নি। অনুগ্রহ করে কিছুক্ষণ পরে আবার চেষ্টা করুন।',
+        error: 'ভয়েস তৈরি করা যায়নি। অনুগ্রহ করে একটু পর আবার চেষ্টা করুন অথবা মাইক/MP3 ব্যবহার করুন।',
       });
     }
   });

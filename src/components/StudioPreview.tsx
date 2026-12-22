@@ -25,7 +25,7 @@ interface StudioPreviewProps {
   speechEnvelope?: number[];
   customImages?: Record<string, HTMLImageElement | null>;
   playTrigger: number;
-  activeLineJump: { lineIndex: number; nonce: number } | null;
+  activeLineJump: { lineIndex: number; nonce: number; autoPlay?: boolean } | null;
   isExporting: boolean;
 }
 
@@ -501,6 +501,11 @@ export function StudioPreview({
     setCurrentTime(targetTimelineT);
     setActiveIndex(activeLineJump.lineIndex);
 
+    if (activeLineJump.autoPlay && !isPlayingRef.current) {
+      beginPlaybackFrom(targetTimelineT);
+      return;
+    }
+
     if (isPlayingRef.current) {
       playStartTimelineRef.current = targetTimelineT;
       playStartPerfRef.current = performance.now();
@@ -522,6 +527,7 @@ export function StudioPreview({
     } else {
       stopTts();
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeLineJump]);
 
   // Live animation & audio sync loop

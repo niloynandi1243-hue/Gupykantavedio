@@ -326,21 +326,18 @@ export interface TtsChunkPlan {
 }
 
 /**
- * Adaptive TTS chunk planner:
- * - Short (<= 12 lines): 1 line = 1 TTS call (100% exact millisecond line sync!)
- * - Medium (13–24 lines): max 3 lines / ~320 chars per call
- * - Long (> 24 lines, 3–20 min!): max 6 lines / ~650 chars per call (3x faster, fewer 429s!)
+ * Quota-smart TTS chunk planner:
+ * Gemini TTS Free Tier allows 10 requests/day, so packing up to ~1,500 chars (~16 lines,
+ * ~2 min of Bengali speech!) into ONE request lets users generate ~10 FULL stories/day
+ * instead of burning the entire daily limit on a single story!
  */
 export function buildTtsChunkPlan(
   rawLines: string[],
   lineMeta?: Array<{ speaker?: SpeakerId; emotion?: EmotionId; style?: string }>,
   maxChars?: number
 ): TtsChunkPlan[] {
-  const nonEmptyCount = rawLines.filter((l) => l.trim().length > 0).length;
-  const exactPerLine = nonEmptyCount <= 12;
-  const isLongStory = nonEmptyCount > 24;
-  const effectiveMaxChars = maxChars ?? (exactPerLine ? 1 : isLongStory ? 650 : 320);
-  const maxLinesPerChunk = exactPerLine ? 1 : isLongStory ? 6 : 3;
+  const effectiveMaxChars = maxChars ?? 1500;
+  const maxLinesPerChunk = 16;
 
   const plans: TtsChunkPlan[] = [];
   let batch: TtsChunkPlan['lines'] = [];
@@ -370,9 +367,7 @@ export function buildTtsChunkPlan(
 
     if (
       batch.length > 0 &&
-      (exactPerLine ||
-        batchLen + spoken.length + 2 > effectiveMaxChars ||
-        batch.length >= maxLinesPerChunk)
+      (batchLen + spoken.length + 2 > effectiveMaxChars || batch.length >= maxLinesPerChunk)
     ) {
       plans.push({
         lineStart: batchStart,
@@ -501,7 +496,7 @@ async function fetchTtsWithTimeoutAndRetry(
   bodyPayload: Record<string, unknown>,
   outerSignal: AbortSignal,
   timeoutMs = 45000
-): Promise<{ audioBase64: string; mimeType?: string }> {
+): Promise<{ audioBase64: string; mimeType?: string; provider?: string }> {
   let lastErr: Error = new Error('বাংলা AI ভয়েস তৈরি করা যায়নি।');
   for (let attempt = 0; attempt < 3; attempt++) {
     if (outerSignal.aborted) {
@@ -520,7 +515,7 @@ async function fetchTtsWithTimeoutAndRetry(
         signal: localCtrl.signal,
       });
 
-      let payload: { audioBase64?: string; mimeType?: string; error?: string } = {};
+      let payload: { audioBase64?: string; mimeType?: string; provider?: string; error?: string } = {};
       try {
         payload = (await response.json()) as typeof payload;
       } catch {
@@ -528,14 +523,23 @@ async function fetchTtsWithTimeoutAndRetry(
       }
 
       if (response.ok && payload.audioBase64) {
-        return { audioBase64: payload.audioBase64, mimeType: payload.mimeType };
+        return {
+          audioBase64: payload.audioBase64,
+          mimeType: payload.mimeType,
+          provider: payload.provider,
+        };
       }
 
       lastErr = new Error(
         payload.error || 'বাংলা AI ভয়েস তৈরি করা যায়নি। অনুগ্রহ করে আবার চেষ্টা করুন।'
       );
-      // Do not retry on client auth/config errors
-      if (response.status === 400 || response.status === 403 || response.status === 503) {
+      // Do not retry on client auth/config OR quota/rate-limit errors (prevents 99s stalls!)
+      if (
+        response.status === 400 ||
+        response.status === 403 ||
+        response.status === 429 ||
+        response.status === 503
+      ) {
         throw lastErr;
       }
     } catch (err) {
@@ -546,17 +550,66 @@ async function fetchTtsWithTimeoutAndRetry(
         lastErr = new Error('একটি অংশের ভয়েস তৈরি হতে বেশি সময় লেগেছে — আবার চেষ্টা করা হচ্ছে...');
       } else if (err instanceof Error) {
         lastErr = err;
+        // Stop retrying if server already returned an immediate Bengali error (like daily quota)
+        if (/দৈনিক সীমা|API কী|অনুমতির/.test(err.message)) {
+          throw err;
+        }
       }
     } finally {
       window.clearTimeout(timer);
       outerSignal.removeEventListener('abort', onOuterAbort);
     }
 
-    if (attempt < 2) {
-      await new Promise((r) => window.setTimeout(r, 900 * (attempt + 1)));
+    if (attempt < 1) {
+      await new Promise((r) => window.setTimeout(r, 700));
     }
   }
   throw lastErr;
+}
+
+/**
+ * 100% FREE, UNLIMITED in-browser Bengali voice preview using Web Speech API.
+ * Works offline and even on GitHub Pages or when Gemini Free Tier's 10/day quota is full!
+ */
+export function stopBrowserSpeech(): void {
+  if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+    window.speechSynthesis.cancel();
+  }
+}
+
+export function speakBengaliBrowser(
+  rawLines: string[],
+  pace: VoicePace = 'normal',
+  onEnd?: () => void
+): boolean {
+  if (typeof window === 'undefined' || !('speechSynthesis' in window)) return false;
+  const synth = window.speechSynthesis;
+  synth.cancel();
+
+  const text = rawLines
+    .map((l) => parseScriptLine(l).spokenText.trim())
+    .filter(Boolean)
+    .join('. ');
+  if (!text) return false;
+
+  const utter = new SpeechSynthesisUtterance(text);
+  const voices = synth.getVoices();
+  const bnVoice =
+    voices.find((v) => /^bn[-_]BD/i.test(v.lang)) ||
+    voices.find((v) => /^bn[-_]IN/i.test(v.lang)) ||
+    voices.find((v) => /^bn/i.test(v.lang));
+  if (bnVoice) {
+    utter.voice = bnVoice;
+    utter.lang = bnVoice.lang;
+  } else {
+    utter.lang = 'bn-BD';
+  }
+  utter.rate = pace === 'slow' ? 0.85 : pace === 'fast' ? 1.15 : 0.98;
+  utter.pitch = 1.0;
+  utter.onend = () => onEnd?.();
+  utter.onerror = () => onEnd?.();
+  synth.speak(utter);
+  return true;
 }
 
 /**
@@ -568,6 +621,7 @@ export async function generateStoryAiVoice(opts: GenerateAiVoiceOptions): Promis
   blob: Blob;
   voiceLabel: string;
   chunkAnchors: ChunkAnchor[];
+  voiceProvider: 'gemini' | 'neural_free' | 'gtts_free';
 }> {
   const { lines, lineMeta, voiceId, voicePace = 'normal', signal, onProgress } = opts;
   const paceStyle =
@@ -591,6 +645,7 @@ export async function generateStoryAiVoice(opts: GenerateAiVoiceOptions): Promis
   // Compact 22050Hz keeps even 10–20 min WAVs mobile-safe (~26MB per 10 min)
   const targetSampleRate = 22050;
   let completedCount = 0;
+  let resolvedProvider: 'gemini' | 'neural_free' | 'gtts_free' = 'gemini';
 
   try {
     onProgress(0, plans.length);
@@ -637,7 +692,10 @@ export async function generateStoryAiVoice(opts: GenerateAiVoiceOptions): Promis
             style: summarizeChunkStyle(plan.lines, preset.style, paceStyle),
           };
 
-      const payload = await fetchTtsWithTimeoutAndRetry(bodyPayload, signal, 45000);
+      const payload = await fetchTtsWithTimeoutAndRetry(bodyPayload, signal, 35000);
+      if (payload.provider === 'neural_free' || payload.provider === 'gtts_free') {
+        resolvedProvider = payload.provider;
+      }
       const wavBytes = base64ToArrayBuffer(payload.audioBase64);
       const decoded = await ctx.decodeAudioData(wavBytes.slice(0));
       const mono = mixDownToMono(decoded);
@@ -655,16 +713,10 @@ export async function generateStoryAiVoice(opts: GenerateAiVoiceOptions): Promis
       onProgress(completedCount, plans.length);
     };
 
-    // Use 2x concurrency for multi-chunk runs so 3+ min stories finish ~2x faster!
-    const concurrency = plans.length > 3 ? 2 : 1;
-    let nextIdx = 0;
-    const workers = Array.from({ length: concurrency }, async () => {
-      while (nextIdx < plans.length) {
-        const idx = nextIdx++;
-        await processChunk(idx);
-      }
-    });
-    await Promise.all(workers);
+    // Sequential fetching prevents upstream 429 bursts while keeping every call fast!
+    for (let i = 0; i < plans.length; i++) {
+      await processChunk(i);
+    }
 
     const finalSegments = decodedSegments.map((s) => s ?? new Float32Array(0));
 
@@ -705,6 +757,7 @@ export async function generateStoryAiVoice(opts: GenerateAiVoiceOptions): Promis
       blob,
       voiceLabel: `এআই-ভয়েস-${preset.label}.wav`,
       chunkAnchors,
+      voiceProvider: resolvedProvider,
     };
   } catch (err) {
     if (err instanceof DOMException && err.name === 'AbortError') {
