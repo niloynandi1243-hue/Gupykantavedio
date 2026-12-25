@@ -340,9 +340,9 @@ export async function exportStoryVideo(options: ExportOptions): Promise<ExportRe
       bgmEngine = new ProceduralBgmEngine(audioCtx, mixBus, postSettings.bgmVolume);
     }
 
-    // Procedural real-world Sound Effects (rain, thunder, heartbeat, science blip, celebration, etc.)
+    // Procedural real-world Atmosphere & Sound Effects (rain, crickets, birds, whoosh, heartbeat, etc.)
     if (hasSfx) {
-      sfxEngine = new ProceduralSfxEngine(audioCtx, mixBus);
+      sfxEngine = new ProceduralSfxEngine(audioCtx, mixBus, postSettings.sfxVolume ?? 0.55);
     }
 
     const audioTracks = destination.stream.getAudioTracks();
@@ -365,7 +365,7 @@ export async function exportStoryVideo(options: ExportOptions): Promise<ExportRe
   let recorder: MediaRecorder;
   try {
     const opts: MediaRecorderOptions = { videoBitsPerSecond };
-    if (audioTrackCount > 0) opts.audioBitsPerSecond = 128_000;
+    if (audioTrackCount > 0) opts.audioBitsPerSecond = 192_000;
     if (mimeType) opts.mimeType = mimeType;
     recorder = new MediaRecorder(combinedStream, opts);
   } catch {
@@ -537,10 +537,12 @@ export async function exportStoryVideo(options: ExportOptions): Promise<ExportRe
 
       if (sfxEngine) {
         if (storyT < 0 || storyT >= storyDuration || activeSceneIdx < 0) {
-          sfxEngine.setRainActive(false);
+          sfxEngine.silenceAtmosphere();
         } else {
           const line = lines[activeSceneIdx];
-          if (line) sfxEngine.triggerForScene(line.overrideKey, line.sfx, speech > 0.12);
+          if (line) {
+            sfxEngine.triggerForScene(line.overrideKey, line.sfx, speech > 0.12, line.sceneId);
+          }
         }
       }
 

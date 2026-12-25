@@ -201,6 +201,10 @@ export interface LineDirection {
 
 export type VoicePace = 'slow' | 'normal' | 'fast';
 
+export type VoiceEngineMode = 'auto' | 'gemini_only' | 'free_only';
+
+export type VoiceTonePreset = 'natural' | 'radio' | 'cinema';
+
 export interface StoryLine {
   id: number;
   overrideKey: string;
@@ -261,8 +265,13 @@ export interface PostSettings {
   bgmMood: BgmMood;
   bgmVolume: number; // 0..1
   sfxEnabled: boolean;
+  sfxVolume?: number; // 0..1
+  voiceTonePreset?: VoiceTonePreset;
+  voiceBassBoost?: number; // 0..4
+  voiceClarityBoost?: number; // 0..4
   subtitleStyle: SubtitleStyle;
   explainerMode: boolean;
+  motionGraphics?: boolean;
   showQuiz?: boolean;
   quiz?: QuizData;
 }
@@ -272,4 +281,48 @@ export interface ExportSegment {
   label: string;
   start: number; // In final timeline (including intro/outro)
   end: number;
+}
+
+export interface TtsModelQuota {
+  used: number;
+  limit: number;
+  remaining: number;
+  ready: boolean;
+  blockedReason: 'none' | 'daily' | 'cooldown' | 'no_key';
+  resetAtMs: number | null;
+  resetInLabelBn: string;
+}
+
+export interface TtsQuotaStatus {
+  flash: TtsModelQuota;
+  lite: TtsModelQuota;
+  totalUsed: number;
+  totalLimit: number;
+  totalRemaining: number;
+  nextResetAtMs: number | null;
+  nextResetInLabelBn: string;
+  freeUnlimited: boolean;
+  dayKey: string;
+}
+
+export interface TtsModelQuota {
+  used: number;
+  limit: number;
+  remaining: number;
+  ready: boolean;
+  blockedReason: 'none' | 'daily' | 'cooldown' | 'no_key';
+  resetAtMs: number | null;
+  resetInLabelBn: string;
+}
+
+export interface TtsQuotaStatus {
+  flash: TtsModelQuota;
+  lite: TtsModelQuota;
+  totalUsed: number;
+  totalLimit: number;
+  totalRemaining: number;
+  nextResetAtMs: number | null;
+  nextResetInLabelBn: string;
+  freeUnlimited: boolean;
+  dayKey: string;
 }

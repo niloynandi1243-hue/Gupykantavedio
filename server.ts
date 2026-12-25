@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import express, { type Request, type Response } from 'express';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { GoogleGenAI } from '@google/genai';
@@ -135,8 +136,8 @@ const ALLOWED_ACTIONS = new Set([
 ]);
 const ALLOWED_CO_ROLES = new Set(['explain', 'listen', 'ask']);
 
-const MAX_CHUNK_CHARS = 1800;
-const MAX_MULTI_SEGMENTS = 24;
+const MAX_CHUNK_CHARS = 2800;
+const MAX_MULTI_SEGMENTS = 36;
 const MAX_ANALYZE_LINES = 60;
 
 // Lightweight per-IP rate limit (allows long 20-minute stories while blocking abuse)
@@ -249,10 +250,433 @@ interface MultiSegmentInput {
   style: string;
 }
 
+// Persistent daily quota tracker (survives server restarts, syncs immediately on upstream 429)
+const GEMINI_FLASH_DAILY_LIMIT = 10;
+const GEMINI_LITE_DAILY_LIMIT = 10;
+const QUOTA_FILE_PATH = path.join(os.tmpdir(), 'golpo_tts_quota_v1.json');
+
+interface PersistedQuotaModel {
+  used: number;
+  exhaustedUntil: number;
+  blockedReason: 'none' | 'daily' | 'cooldown';
+}
+
+interface PersistedQuotaState {
+  dayKey: string;
+  flash: PersistedQuotaModel;
+  lite: PersistedQuotaModel;
+}
+
+function getUtcDayKey(nowMs = Date.now()): string {
+  return new Date(nowMs).toISOString().slice(0, 10);
+}
+
+function getNextUtcMidnightMs(nowMs = Date.now()): number {
+  const d = new Date(nowMs);
+  return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + 1, 0, 0, 0, 0);
+}
+
+function formatDurationBnFromMs(ms: number): string {
+  if (!Number.isFinite(ms) || ms <= 0) return 'এখনই';
+  const totalMin = Math.max(1, Math.ceil(ms / 60000));
+  const h = Math.floor(totalMin / 60);
+  const m = totalMin % 60;
+  const bn = (n: number) => String(n).replace(/\d/g, (d) => '০১২৩৪৫৬৭৮৯'[Number(d)]);
+  if (h > 0 && m > 0) return `${bn(h)} ঘণ্টা ${bn(m)} মিনিট`;
+  if (h > 0) return `${bn(h)} ঘণ্টা`;
+  return `${bn(m)} মিনিট`;
+}
+
+function createFreshQuotaState(dayKey = getUtcDayKey()): PersistedQuotaState {
+  return {
+    dayKey,
+    flash: { used: 0, exhaustedUntil: 0, blockedReason: 'none' },
+    lite: { used: 0, exhaustedUntil: 0, blockedReason: 'none' },
+  };
+}
+
+function loadQuotaState(): PersistedQuotaState {
+  const today = getUtcDayKey();
+  try {
+    if (fs.existsSync(QUOTA_FILE_PATH)) {
+      const parsed = JSON.parse(fs.readFileSync(QUOTA_FILE_PATH, 'utf8')) as Partial<PersistedQuotaState>;
+      if (parsed?.dayKey === today && parsed.flash && parsed.lite) {
+        return {
+          dayKey: today,
+          flash: {
+            used: Math.max(0, Number(parsed.flash.used) || 0),
+            exhaustedUntil: Math.max(0, Number(parsed.flash.exhaustedUntil) || 0),
+            blockedReason:
+              parsed.flash.blockedReason === 'daily' || parsed.flash.blockedReason === 'cooldown'
+                ? parsed.flash.blockedReason
+                : 'none',
+          },
+          lite: {
+            used: Math.max(0, Number(parsed.lite.used) || 0),
+            exhaustedUntil: Math.max(0, Number(parsed.lite.exhaustedUntil) || 0),
+            blockedReason:
+              parsed.lite.blockedReason === 'daily' || parsed.lite.blockedReason === 'cooldown'
+                ? parsed.lite.blockedReason
+                : 'none',
+          },
+        };
+      }
+    }
+  } catch {
+    // ignore corrupt temp cache
+  }
+  return createFreshQuotaState(today);
+}
+
+let quotaState: PersistedQuotaState = loadQuotaState();
+
+function persistQuotaState(): void {
+  try {
+    fs.writeFileSync(QUOTA_FILE_PATH, JSON.stringify(quotaState), 'utf8');
+  } catch {
+    // ignore write failures
+  }
+}
+
+function syncQuotaDay(): void {
+  const today = getUtcDayKey();
+  if (quotaState.dayKey !== today) {
+    quotaState = createFreshQuotaState(today);
+    persistQuotaState();
+  }
+  const now = Date.now();
+  if (quotaState.flash.exhaustedUntil > 0 && now >= quotaState.flash.exhaustedUntil) {
+    quotaState.flash.exhaustedUntil = 0;
+    quotaState.flash.blockedReason = 'none';
+  }
+  if (quotaState.lite.exhaustedUntil > 0 && now >= quotaState.lite.exhaustedUntil) {
+    quotaState.lite.exhaustedUntil = 0;
+    quotaState.lite.blockedReason = 'none';
+  }
+}
+
+function recordModelSuccess(model: 'gemini-3.8-flash-tts' | 'gemini-3.8-flash-lite-tts'): void {
+  syncQuotaDay();
+  const key = model === 'gemini-3.8-flash-tts' ? 'flash' : 'lite';
+  const limit = key === 'flash' ? GEMINI_FLASH_DAILY_LIMIT : GEMINI_LITE_DAILY_LIMIT;
+  quotaState[key].used = Math.min(limit, quotaState[key].used + 1);
+  persistQuotaState();
+}
+
+function recordModelBlocked(
+  model: 'gemini-3.8-flash-tts' | 'gemini-3.8-flash-lite-tts',
+  untilMs: number,
+  reason: 'daily' | 'cooldown'
+): void {
+  syncQuotaDay();
+  const key = model === 'gemini-3.8-flash-tts' ? 'flash' : 'lite';
+  const limit = key === 'flash' ? GEMINI_FLASH_DAILY_LIMIT : GEMINI_LITE_DAILY_LIMIT;
+  quotaState[key].exhaustedUntil = Math.max(quotaState[key].exhaustedUntil, untilMs);
+  quotaState[key].blockedReason = reason;
+  if (reason === 'daily') {
+    quotaState[key].used = limit;
+  }
+  persistQuotaState();
+}
+
+function buildQuotaStatus() {
+  syncQuotaDay();
+  const now = Date.now();
+  const hasKey = Boolean(process.env.GEMINI_API_KEY);
+  const buildEntry = (
+    key: 'flash' | 'lite',
+    limit: number,
+    modelName: 'gemini-3.8-flash-tts' | 'gemini-3.8-flash-lite-tts'
+  ) => {
+    const slot = quotaState[key];
+    const cachedBlock = modelExhaustedUntil[modelName];
+    const cooldownBlock = key === 'flash' && now < flashTtsCooldownUntil ? flashTtsCooldownUntil : 0;
+    const effectiveUntil = Math.max(
+      slot.exhaustedUntil > now ? slot.exhaustedUntil : 0,
+      cachedBlock && cachedBlock.until > now ? cachedBlock.until : 0,
+      cooldownBlock
+    );
+    const blocked = !hasKey || effectiveUntil > now;
+    const blockedReason: 'none' | 'daily' | 'cooldown' | 'no_key' = !hasKey
+      ? 'no_key'
+      : effectiveUntil > now
+      ? slot.blockedReason === 'daily' || (cachedBlock && cachedBlock.until > now && slot.used >= limit)
+        ? 'daily'
+        : 'cooldown'
+      : 'none';
+    const remaining = !hasKey
+      ? 0
+      : blockedReason === 'daily'
+      ? 0
+      : Math.max(0, limit - slot.used);
+    const resetAtMs = !hasKey
+      ? null
+      : effectiveUntil > now
+      ? effectiveUntil
+      : slot.used > 0
+      ? getNextUtcMidnightMs(now)
+      : null;
+    const resetInLabelBn = !hasKey
+      ? 'API কী সেট নেই'
+      : effectiveUntil > now
+      ? formatDurationBnFromMs(effectiveUntil - now)
+      : 'এখনই';
+    return {
+      used: Math.min(limit, slot.used),
+      limit,
+      remaining,
+      ready: hasKey && !blocked && remaining > 0,
+      blockedReason,
+      resetAtMs,
+      resetInLabelBn,
+    };
+  };
+
+  const flash = buildEntry('flash', GEMINI_FLASH_DAILY_LIMIT, 'gemini-3.8-flash-tts');
+  const lite = buildEntry('lite', GEMINI_LITE_DAILY_LIMIT, 'gemini-3.8-flash-lite-tts');
+  const totalLimit = flash.limit + lite.limit;
+  const totalUsed = flash.used + lite.used;
+  const totalRemaining = flash.remaining + lite.remaining;
+  const candidates = [flash.resetAtMs, lite.resetAtMs].filter((x): x is number => typeof x === 'number' && x > now);
+  const nextResetAtMs =
+    flash.ready || lite.ready ? null : candidates.length > 0 ? Math.min(...candidates) : getNextUtcMidnightMs(now);
+  const nextResetInLabelBn =
+    flash.ready || lite.ready
+      ? 'এখনই তৈরি করতে পারবেন'
+      : !hasKey
+      ? 'API কী সেট নেই'
+      : formatDurationBnFromMs((nextResetAtMs ?? getNextUtcMidnightMs(now)) - now);
+
+  return {
+    flash,
+    lite,
+    totalUsed,
+    totalLimit,
+    totalRemaining,
+    nextResetAtMs,
+    nextResetInLabelBn,
+    freeUnlimited: true,
+    dayKey: quotaState.dayKey,
+  };
+}
+
+// Persistent daily quota tracker (survives server restarts, syncs immediately on upstream 429)
+const GEMINI_FLASH_DAILY_LIMIT = 10;
+const GEMINI_LITE_DAILY_LIMIT = 10;
+const QUOTA_FILE_PATH = path.join(os.tmpdir(), 'golpo_tts_quota_v1.json');
+
+interface PersistedQuotaModel {
+  used: number;
+  exhaustedUntil: number;
+  blockedReason: 'none' | 'daily' | 'cooldown';
+}
+
+interface PersistedQuotaState {
+  dayKey: string;
+  flash: PersistedQuotaModel;
+  lite: PersistedQuotaModel;
+}
+
+function getUtcDayKey(nowMs = Date.now()): string {
+  return new Date(nowMs).toISOString().slice(0, 10);
+}
+
+function getNextUtcMidnightMs(nowMs = Date.now()): number {
+  const d = new Date(nowMs);
+  return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + 1, 0, 0, 0, 0);
+}
+
+function formatDurationBnFromMs(ms: number): string {
+  if (!Number.isFinite(ms) || ms <= 0) return 'এখনই';
+  const totalMin = Math.max(1, Math.ceil(ms / 60000));
+  const h = Math.floor(totalMin / 60);
+  const m = totalMin % 60;
+  const bn = (n: number) => String(n).replace(/\d/g, (d) => '০১২৩৪৫৬৭৮৯'[Number(d)]);
+  if (h > 0 && m > 0) return `${bn(h)} ঘণ্টা ${bn(m)} মিনিট`;
+  if (h > 0) return `${bn(h)} ঘণ্টা`;
+  return `${bn(m)} মিনিট`;
+}
+
+function createFreshQuotaState(dayKey = getUtcDayKey()): PersistedQuotaState {
+  return {
+    dayKey,
+    flash: { used: 0, exhaustedUntil: 0, blockedReason: 'none' },
+    lite: { used: 0, exhaustedUntil: 0, blockedReason: 'none' },
+  };
+}
+
+function loadQuotaState(): PersistedQuotaState {
+  const today = getUtcDayKey();
+  try {
+    if (fs.existsSync(QUOTA_FILE_PATH)) {
+      const parsed = JSON.parse(fs.readFileSync(QUOTA_FILE_PATH, 'utf8')) as Partial<PersistedQuotaState>;
+      if (parsed?.dayKey === today && parsed.flash && parsed.lite) {
+        return {
+          dayKey: today,
+          flash: {
+            used: Math.max(0, Number(parsed.flash.used) || 0),
+            exhaustedUntil: Math.max(0, Number(parsed.flash.exhaustedUntil) || 0),
+            blockedReason:
+              parsed.flash.blockedReason === 'daily' || parsed.flash.blockedReason === 'cooldown'
+                ? parsed.flash.blockedReason
+                : 'none',
+          },
+          lite: {
+            used: Math.max(0, Number(parsed.lite.used) || 0),
+            exhaustedUntil: Math.max(0, Number(parsed.lite.exhaustedUntil) || 0),
+            blockedReason:
+              parsed.lite.blockedReason === 'daily' || parsed.lite.blockedReason === 'cooldown'
+                ? parsed.lite.blockedReason
+                : 'none',
+          },
+        };
+      }
+    }
+  } catch {
+    // ignore corrupt temp cache
+  }
+  return createFreshQuotaState(today);
+}
+
+let quotaState: PersistedQuotaState = loadQuotaState();
+
+function persistQuotaState(): void {
+  try {
+    fs.writeFileSync(QUOTA_FILE_PATH, JSON.stringify(quotaState), 'utf8');
+  } catch {
+    // ignore write failures
+  }
+}
+
+function syncQuotaDay(): void {
+  const today = getUtcDayKey();
+  if (quotaState.dayKey !== today) {
+    quotaState = createFreshQuotaState(today);
+    persistQuotaState();
+  }
+  const now = Date.now();
+  if (quotaState.flash.exhaustedUntil > 0 && now >= quotaState.flash.exhaustedUntil) {
+    quotaState.flash.exhaustedUntil = 0;
+    quotaState.flash.blockedReason = 'none';
+  }
+  if (quotaState.lite.exhaustedUntil > 0 && now >= quotaState.lite.exhaustedUntil) {
+    quotaState.lite.exhaustedUntil = 0;
+    quotaState.lite.blockedReason = 'none';
+  }
+}
+
+function recordModelSuccess(model: 'gemini-3.8-flash-tts' | 'gemini-3.8-flash-lite-tts'): void {
+  syncQuotaDay();
+  const key = model === 'gemini-3.8-flash-tts' ? 'flash' : 'lite';
+  const limit = key === 'flash' ? GEMINI_FLASH_DAILY_LIMIT : GEMINI_LITE_DAILY_LIMIT;
+  quotaState[key].used = Math.min(limit, quotaState[key].used + 1);
+  persistQuotaState();
+}
+
+function recordModelBlocked(
+  model: 'gemini-3.8-flash-tts' | 'gemini-3.8-flash-lite-tts',
+  untilMs: number,
+  reason: 'daily' | 'cooldown'
+): void {
+  syncQuotaDay();
+  const key = model === 'gemini-3.8-flash-tts' ? 'flash' : 'lite';
+  const limit = key === 'flash' ? GEMINI_FLASH_DAILY_LIMIT : GEMINI_LITE_DAILY_LIMIT;
+  quotaState[key].exhaustedUntil = Math.max(quotaState[key].exhaustedUntil, untilMs);
+  quotaState[key].blockedReason = reason;
+  if (reason === 'daily') {
+    quotaState[key].used = limit;
+  }
+  persistQuotaState();
+}
+
+function buildQuotaStatus() {
+  syncQuotaDay();
+  const now = Date.now();
+  const hasKey = Boolean(process.env.GEMINI_API_KEY);
+  const buildEntry = (
+    key: 'flash' | 'lite',
+    limit: number,
+    modelName: 'gemini-3.8-flash-tts' | 'gemini-3.8-flash-lite-tts'
+  ) => {
+    const slot = quotaState[key];
+    const cachedBlock = modelExhaustedUntil[modelName];
+    const cooldownBlock = key === 'flash' && now < flashTtsCooldownUntil ? flashTtsCooldownUntil : 0;
+    const effectiveUntil = Math.max(
+      slot.exhaustedUntil > now ? slot.exhaustedUntil : 0,
+      cachedBlock && cachedBlock.until > now ? cachedBlock.until : 0,
+      cooldownBlock
+    );
+    const blocked = !hasKey || effectiveUntil > now;
+    const blockedReason: 'none' | 'daily' | 'cooldown' | 'no_key' = !hasKey
+      ? 'no_key'
+      : effectiveUntil > now
+      ? slot.blockedReason === 'daily' || (cachedBlock && cachedBlock.until > now && slot.used >= limit)
+        ? 'daily'
+        : 'cooldown'
+      : 'none';
+    const remaining = !hasKey
+      ? 0
+      : blockedReason === 'daily'
+      ? 0
+      : Math.max(0, limit - slot.used);
+    const resetAtMs = !hasKey
+      ? null
+      : effectiveUntil > now
+      ? effectiveUntil
+      : slot.used > 0
+      ? getNextUtcMidnightMs(now)
+      : null;
+    const resetInLabelBn = !hasKey
+      ? 'API কী সেট নেই'
+      : effectiveUntil > now
+      ? formatDurationBnFromMs(effectiveUntil - now)
+      : 'এখনই';
+    return {
+      used: Math.min(limit, slot.used),
+      limit,
+      remaining,
+      ready: hasKey && !blocked && remaining > 0,
+      blockedReason,
+      resetAtMs,
+      resetInLabelBn,
+    };
+  };
+
+  const flash = buildEntry('flash', GEMINI_FLASH_DAILY_LIMIT, 'gemini-3.8-flash-tts');
+  const lite = buildEntry('lite', GEMINI_LITE_DAILY_LIMIT, 'gemini-3.8-flash-lite-tts');
+  const totalLimit = flash.limit + lite.limit;
+  const totalUsed = flash.used + lite.used;
+  const totalRemaining = flash.remaining + lite.remaining;
+  const candidates = [flash.resetAtMs, lite.resetAtMs].filter((x): x is number => typeof x === 'number' && x > now);
+  const nextResetAtMs =
+    flash.ready || lite.ready ? null : candidates.length > 0 ? Math.min(...candidates) : getNextUtcMidnightMs(now);
+  const nextResetInLabelBn =
+    flash.ready || lite.ready
+      ? 'এখনই তৈরি করতে পারবেন'
+      : !hasKey
+      ? 'API কী সেট নেই'
+      : formatDurationBnFromMs((nextResetAtMs ?? getNextUtcMidnightMs(now)) - now);
+
+  return {
+    flash,
+    lite,
+    totalUsed,
+    totalLimit,
+    totalRemaining,
+    nextResetAtMs,
+    nextResetInLabelBn,
+    freeUnlimited: true,
+    dayKey: quotaState.dayKey,
+  };
+}
+
 // Per-model daily quota cache so once a Free Tier daily cap (10 req/day) hits,
 // subsequent requests return an honest Bengali message in <5ms instead of stalling 32-99s!
 const modelExhaustedUntil: Record<string, { until: number; waitLabel: string }> = {};
-let flashTtsCooldownUntil = process.env.ENABLE_FLASH_TTS === 'true' ? 0 : Number.MAX_SAFE_INTEGER;
+// Enable BOTH gemini-3.8-flash-tts (most expressive, sighs/emotion) AND flash-lite-tts
+// so users automatically get two independent free daily quota buckets before falling back
+// to the upgraded unlimited 96kbps Free Neural Bengali engine!
+let flashTtsCooldownUntil = 0;
 
 function parseWavPcm(base64: string): { sampleRate: number; pcm: Buffer } | null {
   try {
@@ -306,19 +730,48 @@ function concatWavBase64(chunks: string[], gapMs = 260): { data: string; mimeTyp
   if (parsed.length === 1) return { data: chunks[0], mimeType: 'audio/wav' };
 
   const sampleRate = parsed[0].sampleRate;
-  const gapBytes = Math.floor((sampleRate * gapMs) / 1000) * 2;
-  const gapBuf = Buffer.alloc(gapBytes);
+  const gapFrames = Math.floor((sampleRate * gapMs) / 1000);
+  const gapBuf = Buffer.allocUnsafe(gapFrames * 2);
+  // Subtle -62dB organic studio room-tone (avoids dead digital cut-paste silence!)
+  let roomLp = 0;
+  let seed = 0x9e3779b9;
+  for (let i = 0; i < gapFrames; i++) {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    const white = (seed / 0xffffffff) * 2 - 1;
+    roomLp += (white - roomLp) * 0.08;
+    const sample = Math.round(roomLp * 0.0008 * 32767);
+    gapBuf.writeInt16LE(Math.max(-32768, Math.min(32767, sample)), i * 2);
+  }
 
-  // Resample linearly if a later chunk has a different rate
+  // Smoothly resample (linear interpolation) if a later chunk has a different rate & fade edges 16ms
+  const fadeFrames = Math.floor(sampleRate * 0.016);
   const normalized = parsed.map((item) => {
-    if (item.sampleRate === sampleRate) return item.pcm;
     const inFrames = Math.floor(item.pcm.length / 2);
-    const ratio = item.sampleRate / sampleRate;
-    const outFrames = Math.max(1, Math.round(inFrames / ratio));
-    const out = Buffer.allocUnsafe(outFrames * 2);
-    for (let i = 0; i < outFrames; i++) {
-      const idx = Math.min(inFrames - 1, Math.floor(i * ratio));
-      out.writeInt16LE(item.pcm.readInt16LE(idx * 2), i * 2);
+    let out: Buffer;
+    if (item.sampleRate === sampleRate) {
+      out = Buffer.from(item.pcm);
+    } else {
+      const ratio = item.sampleRate / sampleRate;
+      const outFrames = Math.max(1, Math.round(inFrames / ratio));
+      out = Buffer.allocUnsafe(outFrames * 2);
+      for (let i = 0; i < outFrames; i++) {
+        const pos = i * ratio;
+        const idx0 = Math.min(inFrames - 1, Math.floor(pos));
+        const idx1 = Math.min(inFrames - 1, idx0 + 1);
+        const frac = pos - idx0;
+        const s0 = item.pcm.readInt16LE(idx0 * 2);
+        const s1 = item.pcm.readInt16LE(idx1 * 2);
+        out.writeInt16LE(Math.round(s0 + (s1 - s0) * frac), i * 2);
+      }
+    }
+    const frames = Math.floor(out.length / 2);
+    const f = Math.min(fadeFrames, Math.floor(frames / 4));
+    for (let k = 0; k < f; k++) {
+      const w = 0.5 * (1 - Math.cos((Math.PI * k) / Math.max(1, f)));
+      const sIn = out.readInt16LE(k * 2);
+      const sOut = out.readInt16LE((frames - 1 - k) * 2);
+      out.writeInt16LE(Math.round(sIn * w), k * 2);
+      out.writeInt16LE(Math.round(sOut * w), (frames - 1 - k) * 2);
     }
     return out;
   });
@@ -388,17 +841,26 @@ async function callSingleTtsModel(
   }
 
   try {
+    // Only flagship gemini-3.8-flash-tts supports native vocal bursts (<sigh>, <gasp>, <breath>, <laugh>)
+    const isFlagship = model === 'gemini-3.8-flash-tts';
+    const preparedText = isFlagship
+      ? enrichTextForGeminiFlashTts(text)
+      : stripVocalTags(text);
+    const preparedStyle = isFlagship
+      ? buildRealLifeActingStyle(stripVocalTags(text), style)
+      : stripVocalTags(style);
+
     const interaction = await withTimeout(
       audioAi.interactions.create({
         model,
         input: [
           {
             type: 'text',
-            text,
+            text: preparedText,
             annotations: [
               {
                 type: 'speech_metadata',
-                style,
+                style: preparedStyle,
               },
             ],
           },
@@ -414,42 +876,54 @@ async function callSingleTtsModel(
         },
         store: false,
       }),
-      12000,
+      isFlagship ? 26000 : 18000,
       'GEMINI_TTS'
     );
 
     const audio = interaction.output_audio;
     if (!audio?.data) throw new Error('EMPTY_AUDIO');
+    recordModelSuccess(model);
     return { data: audio.data, mimeType: audio.mime_type || 'audio/wav' };
   } catch (err) {
     if (isDailyQuotaError(err)) {
+      const waitMs = parseRetryWaitMs(err);
+      const until = Date.now() + waitMs;
       modelExhaustedUntil[model] = {
-        until: Date.now() + parseRetryWaitMs(err),
+        until,
         waitLabel: formatRetryWaitBn(err),
       };
+      recordModelBlocked(model, until, 'daily');
     } else if (err instanceof Error && err.message === 'GEMINI_TTS_TIMEOUT') {
       // Short 10-minute cooldown when Gemini hangs (almost always upstream 429 retry loop)
+      const until = Date.now() + 10 * 60 * 1000;
       modelExhaustedUntil[model] = {
-        until: Date.now() + 10 * 60 * 1000,
+        until,
         waitLabel: '১০ মিনিট',
       };
+      recordModelBlocked(model, until, 'cooldown');
     }
     throw err;
   }
 }
 
 async function synthesizeSingleSpeaker(text: string, voice: string, style: string, expressive: boolean) {
-  // Prefer fast, reliable gemini-3.8-flash-lite-tts so Bengali audio completes in ~2s!
-  // Only try gemini-3.8-flash-tts if explicitly expressive AND not in rate-limit cooldown,
-  // with instant fallback to flash-lite-tts on any 429/5xx error (never stalls 100s!).
-  if (expressive && Date.now() >= flashTtsCooldownUntil) {
+  // Prefer the most human-like expressive model (gemini-3.8-flash-tts) when its free quota is active;
+  // automatically fall back to gemini-3.8-flash-lite-tts (separate free daily quota bucket!),
+  // and if both are exhausted the caller switches immediately to the upgraded 96kbps Free Neural voice.
+  const flashBlocked =
+    Date.now() < flashTtsCooldownUntil ||
+    (modelExhaustedUntil['gemini-3.8-flash-tts'] &&
+      Date.now() < modelExhaustedUntil['gemini-3.8-flash-tts'].until);
+  if (expressive && !flashBlocked) {
     try {
       return await callSingleTtsModel('gemini-3.8-flash-tts', text, voice, style);
     } catch (err) {
       const status = extractStatusCode(err);
-      if (status === 429 || status === 503 || status === 500 || status === 502) {
+      if (isDailyQuotaError(err)) {
+        flashTtsCooldownUntil = Date.now() + parseRetryWaitMs(err);
+      } else if (status === 429 || status === 503 || status === 500 || status === 502) {
         flashTtsCooldownUntil = Date.now() + 10 * 60 * 1000;
-        console.warn('[TTS] flash-tts rate-limited/unavailable, switching to flash-lite-tts for 10m');
+        console.warn('[TTS] flash-tts rate-limited/unavailable, switching to flash-lite-tts');
       } else {
         throw err;
       }
@@ -501,40 +975,54 @@ async function synthesizeMultiSpeaker(
   }
 
   try {
-    const interaction = await audioAi.interactions.create({
-      model,
-      input: segments.map((seg) => ({
-        type: 'text' as const,
-        text: `${seg.speaker}: ${seg.text}`,
-        annotations: [
-          {
-            type: 'speech_metadata' as const,
-            speaker: seg.speaker,
-            style: seg.style,
+    const interaction = await withTimeout(
+      audioAi.interactions.create({
+        model,
+        input: segments.map((seg) => ({
+          type: 'text' as const,
+          text: `${seg.speaker}: ${enrichTextForGeminiFlashTts(seg.text)}`,
+          annotations: [
+            {
+              type: 'speech_metadata' as const,
+              speaker: seg.speaker,
+              style: buildRealLifeActingStyle(seg.text, seg.style),
+            },
+          ],
+        })),
+        response_format: { type: 'audio' },
+        generation_config: {
+          speech_config: {
+            speakers: speakers.map((sp) => ({
+              speaker: sp.speaker,
+              voice: sp.voice,
+            })),
           },
-        ],
-      })),
-      response_format: { type: 'audio' },
-      generation_config: {
-        speech_config: {
-          speakers: speakers.map((sp) => ({
-            speaker: sp.speaker,
-            voice: sp.voice,
-          })),
         },
-      },
-      store: false,
-    });
+        store: false,
+      }),
+      28000,
+      'GEMINI_TTS'
+    );
 
     const audio = interaction.output_audio;
     if (!audio?.data) throw new Error('EMPTY_AUDIO');
+    recordModelSuccess(model);
     return { data: audio.data, mimeType: audio.mime_type || 'audio/wav' };
   } catch (err) {
     if (isDailyQuotaError(err)) {
+      const until = Date.now() + parseRetryWaitMs(err);
       modelExhaustedUntil[model] = {
-        until: Date.now() + parseRetryWaitMs(err),
+        until,
         waitLabel: formatRetryWaitBn(err),
       };
+      recordModelBlocked(model, until, 'daily');
+    } else if (err instanceof Error && err.message === 'GEMINI_TTS_TIMEOUT') {
+      const until = Date.now() + 10 * 60 * 1000;
+      modelExhaustedUntil[model] = {
+        until,
+        waitLabel: '১০ মিনিট',
+      };
+      recordModelBlocked(model, until, 'cooldown');
     }
     throw err;
   }
@@ -556,83 +1044,632 @@ interface NeuralVoiceConfig {
   fallbackLocale: string;
   baseRate: number;
   basePitch: number;
+  plainOnly?: boolean;
 }
 
 const NEURAL_SPEAKER_MAP: Record<string, NeuralVoiceConfig> = {
+  // Authentic Bangladeshi-first 3-voice radio drama cast (ZERO pitch distortion = real human timbre!)
   narrator: {
-    voice: 'bn-IN-TanishaaNeural',
-    locale: 'bn-IN',
-    fallbackVoice: 'bn-BD-NabanitaNeural',
-    fallbackLocale: 'bn-BD',
+    voice: 'bn-BD-PradeepNeural',
+    locale: 'bn-BD',
+    fallbackVoice: 'bn-IN-BashkarNeural',
+    fallbackLocale: 'bn-IN',
     baseRate: 0,
     basePitch: 0,
+    plainOnly: true,
   },
   rafi: {
     voice: 'bn-IN-BashkarNeural',
     locale: 'bn-IN',
     fallbackVoice: 'bn-BD-PradeepNeural',
     fallbackLocale: 'bn-BD',
-    baseRate: 4,
-    basePitch: 4,
+    baseRate: 0,
+    basePitch: 0,
+    plainOnly: true,
   },
   mina: {
-    voice: 'bn-IN-TanishaaNeural',
-    locale: 'bn-IN',
-    fallbackVoice: 'bn-BD-NabanitaNeural',
-    fallbackLocale: 'bn-BD',
-    baseRate: 2,
-    basePitch: 4,
+    voice: 'bn-BD-NabanitaNeural',
+    locale: 'bn-BD',
+    fallbackVoice: 'bn-IN-TanishaaNeural',
+    fallbackLocale: 'bn-IN',
+    baseRate: 0,
+    basePitch: 0,
+    plainOnly: true,
   },
   dadu: {
     voice: 'bn-IN-BashkarNeural',
     locale: 'bn-IN',
     fallbackVoice: 'bn-BD-PradeepNeural',
     fallbackLocale: 'bn-BD',
-    baseRate: -8,
-    basePitch: -8,
+    baseRate: 0,
+    basePitch: 0,
+    plainOnly: true,
   },
   vet: {
-    voice: 'bn-IN-BashkarNeural',
-    locale: 'bn-IN',
-    fallbackVoice: 'bn-BD-PradeepNeural',
-    fallbackLocale: 'bn-BD',
+    voice: 'bn-BD-PradeepNeural',
+    locale: 'bn-BD',
+    fallbackVoice: 'bn-IN-BashkarNeural',
+    fallbackLocale: 'bn-IN',
     baseRate: 0,
-    basePitch: -2,
+    basePitch: 0,
+    plainOnly: true,
   },
 };
 
 const NEURAL_API_VOICE_MAP: Record<string, NeuralVoiceConfig> = {
-  Kore: NEURAL_SPEAKER_MAP.narrator,
-  Zephyr: {
+  Kore: {
     voice: 'bn-IN-TanishaaNeural',
     locale: 'bn-IN',
     fallbackVoice: 'bn-BD-NabanitaNeural',
     fallbackLocale: 'bn-BD',
-    baseRate: 4,
-    basePitch: 6,
+    baseRate: 0,
+    basePitch: 0,
+    plainOnly: true,
+  },
+  Zephyr: {
+    voice: 'bn-BD-NabanitaNeural',
+    locale: 'bn-BD',
+    fallbackVoice: 'bn-IN-TanishaaNeural',
+    fallbackLocale: 'bn-IN',
+    baseRate: 0,
+    basePitch: 0,
+    plainOnly: true,
   },
   Puck: NEURAL_SPEAKER_MAP.rafi,
   Charon: NEURAL_SPEAKER_MAP.dadu,
   Fenrir: {
-    voice: 'bn-IN-BashkarNeural',
-    locale: 'bn-IN',
-    fallbackVoice: 'bn-BD-PradeepNeural',
-    fallbackLocale: 'bn-BD',
-    baseRate: -2,
-    basePitch: -6,
+    voice: 'bn-BD-PradeepNeural',
+    locale: 'bn-BD',
+    fallbackVoice: 'bn-IN-BashkarNeural',
+    fallbackLocale: 'bn-IN',
+    baseRate: 0,
+    basePitch: 0,
+    plainOnly: true,
   },
+};
+
+// Pure untouched human vocal timbre (NO pitch warping = zero metallic/robotic shimmer!)
+const NEURAL_PRESET_MAP: Record<string, NeuralVoiceConfig> = {
+  bd_nabanita: { voice: 'bn-BD-NabanitaNeural', locale: 'bn-BD', fallbackVoice: 'bn-IN-TanishaaNeural', fallbackLocale: 'bn-IN', baseRate: 0, basePitch: 0, plainOnly: true },
+  bd_pradeep: { voice: 'bn-BD-PradeepNeural', locale: 'bn-BD', fallbackVoice: 'bn-IN-BashkarNeural', fallbackLocale: 'bn-IN', baseRate: 0, basePitch: 0, plainOnly: true },
+  Kore: { voice: 'bn-IN-TanishaaNeural', locale: 'bn-IN', fallbackVoice: 'bn-BD-NabanitaNeural', fallbackLocale: 'bn-BD', baseRate: 0, basePitch: 0, plainOnly: true },
+  Puck: { voice: 'bn-IN-BashkarNeural', locale: 'bn-IN', fallbackVoice: 'bn-BD-PradeepNeural', fallbackLocale: 'bn-BD', baseRate: 0, basePitch: 0, plainOnly: true },
+  Charon: { voice: 'bn-IN-BashkarNeural', locale: 'bn-IN', fallbackVoice: 'bn-BD-PradeepNeural', fallbackLocale: 'bn-BD', baseRate: 0, basePitch: 0, plainOnly: true },
+  Zephyr: { voice: 'bn-BD-NabanitaNeural', locale: 'bn-BD', fallbackVoice: 'bn-IN-TanishaaNeural', fallbackLocale: 'bn-IN', baseRate: 0, basePitch: 0, plainOnly: true },
+  Fenrir: { voice: 'bn-BD-PradeepNeural', locale: 'bn-BD', fallbackVoice: 'bn-IN-BashkarNeural', fallbackLocale: 'bn-IN', baseRate: 0, basePitch: 0, plainOnly: true },
+  story_sad: { voice: 'bn-BD-NabanitaNeural', locale: 'bn-BD', fallbackVoice: 'bn-IN-TanishaaNeural', fallbackLocale: 'bn-IN', baseRate: 0, basePitch: 0, plainOnly: true },
+  story_news: { voice: 'bn-BD-PradeepNeural', locale: 'bn-BD', fallbackVoice: 'bn-IN-BashkarNeural', fallbackLocale: 'bn-IN', baseRate: 0, basePitch: 0, plainOnly: true },
+  story_kids: { voice: 'bn-IN-TanishaaNeural', locale: 'bn-IN', fallbackVoice: 'bn-BD-NabanitaNeural', fallbackLocale: 'bn-BD', baseRate: 0, basePitch: 0, plainOnly: true },
+  dr_kanto: { voice: 'bn-BD-PradeepNeural', locale: 'bn-BD', fallbackVoice: 'bn-IN-BashkarNeural', fallbackLocale: 'bn-IN', baseRate: 0, basePitch: 0, plainOnly: true },
+  sabina_teacher: { voice: 'bn-BD-NabanitaNeural', locale: 'bn-BD', fallbackVoice: 'bn-IN-TanishaaNeural', fallbackLocale: 'bn-IN', baseRate: 0, basePitch: 0, plainOnly: true },
+  robin_thriller: { voice: 'bn-IN-BashkarNeural', locale: 'bn-IN', fallbackVoice: 'bn-BD-PradeepNeural', fallbackLocale: 'bn-BD', baseRate: 0, basePitch: 0, plainOnly: true },
+  sakib_energy: { voice: 'bn-IN-BashkarNeural', locale: 'bn-IN', fallbackVoice: 'bn-BD-PradeepNeural', fallbackLocale: 'bn-BD', baseRate: 0, basePitch: 0, plainOnly: true },
+  kobir_calm: { voice: 'bn-BD-PradeepNeural', locale: 'bn-BD', fallbackVoice: 'bn-IN-BashkarNeural', fallbackLocale: 'bn-IN', baseRate: 0, basePitch: 0, plainOnly: true },
+  nadia_soft: { voice: 'bn-IN-TanishaaNeural', locale: 'bn-IN', fallbackVoice: 'bn-BD-NabanitaNeural', fallbackLocale: 'bn-BD', baseRate: 0, basePitch: 0, plainOnly: true },
+  farhan_doc: { voice: 'bn-BD-PradeepNeural', locale: 'bn-BD', fallbackVoice: 'bn-IN-BashkarNeural', fallbackLocale: 'bn-IN', baseRate: 0, basePitch: 0, plainOnly: true },
 };
 
 function styleToProsodyOffset(style: string): { rateDelta: number; pitchDelta: number } {
   const s = style.toLowerCase();
   let rateDelta = 0;
   let pitchDelta = 0;
-  if (/slow|measured|gentle|soft|sad|sorrow|grief|regret|wistful|heartbroken/.test(s)) rateDelta -= 8;
-  if (/brisk|fast|energetic|lively|excited|punchy|playful/.test(s)) rateDelta += 8;
-  if (/deep|husky|authoritative|wise|older|grandfather|grave/.test(s)) pitchDelta -= 5;
-  if (/bright|sweet|youthful|young|children|cheerful|smiling/.test(s)) pitchDelta += 4;
-  if (/sad|sorrow|regret|whisper|hushed/.test(s)) pitchDelta -= 3;
+  if (/slow|measured|gentle|soft|sad|sorrow|grief|regret|wistful|heartbroken|tender/.test(s)) rateDelta -= 5;
+  if (/brisk|fast|energetic|lively|excited|punchy|playful|reels/.test(s)) rateDelta += 5;
+  if (/deep|husky|authoritative|wise|older|grandfather|grave|dramatic/.test(s)) pitchDelta -= 2;
+  if (/bright|sweet|youthful|young|children|cheerful|smiling/.test(s)) pitchDelta += 2;
+  if (/sad|sorrow|regret|whisper|hushed/.test(s)) pitchDelta -= 1;
   return { rateDelta, pitchDelta };
+}
+
+interface ExpressivePhrase {
+  text: string;
+  rateDelta: number;
+  pitchDelta: number;
+  pauseMs: number;
+  hasSigh: boolean;
+}
+
+/**
+ * Cleans Bengali text for proper, fluent, uninterrupted TTS pronunciation:
+ * converts stray symbols, emojis, units, and common abbreviations into natural Bengali speech.
+ */
+function smartJoinBengaliLines(raw: string): string {
+  return raw
+    .split(/\r?\n+/)
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .map((line) => (/[।?!…,:;]$/.test(line) ? line : `${line}।`))
+    .join(' ');
+}
+
+function normalizeBengaliForNaturalSpeech(raw: string): string {
+  let s = raw
+    .normalize('NFC')
+    // Recombine common split Bengali vowel signs so TTS reads every conjunct accurately
+    .replace(/\u09C7\u09BE/g, '\u09CB')
+    .replace(/\u09C7\u09D7/g, '\u09CC')
+    .replace(/\u0985\u09BE/g, '\u0986')
+    .replace(/\u09AF\u09BC/g, '\u09DF')
+    .replace(/\u09A1\u09BC/g, '\u09DC')
+    .replace(/\u09A2\u09BC/g, '\u09DD')
+    // Strip ONLY ZWSP/BOM & NBSP — ALWAYS preserve U+200C (ZWNJ) & U+200D (ZWJ) for pure Bengali shaping!
+    .replace(/\u00A0/g, ' ')
+    .replace(/[\u200B\uFEFF]/g, '')
+    .replace(/[\p{Extended_Pictographic}\uFE0F]/gu, ' ')
+    // Strip decorative markdown/bullets/brackets AND inline Bengali acting cues so TTS never reads them aloud
+    .replace(/[*_~`#•▪▸►✓✔✕✖→←↑↓|]/g, ' ')
+    .replace(/\[[^\]]*\]/g, ' ')
+    .replace(/\([^()]{0,40}(?:দীর্ঘশ্বাস|যন্ত্রণা|ব্যথা|কান্না|কাঁদ|ভয়|অস্বস্তি|অশান্তি|রাগ|ফিসফিস|হাস|অবাক|আক্ষেপ|স্বস্তি|ঈর্ষা|প্রতারণা|মিনতি|কৃতজ্ঞ|একাকী|বৃষ্টি|রোদ|ছায়া|ঝড়|বিরতি|ধীরে|দ্রুত|শ্বাস|কণ্ঠ|সুর|আবহ)[^()]{0,40}\)/g, ' ')
+    // Normalize connectors & symbols into clear Bengali words
+    .replace(/&/g, ' এবং ')
+    .replace(/\+/g, ' প্লাস ')
+    .replace(/([\u0980-\u09FF])\s*\/\s*([\u0980-\u09FF])/g, '$1 বা $2')
+    // Normalize ellipsis & repeated punctuation into clean gentle pauses
+    .replace(/\.{3,}|…+/g, '… ')
+    .replace(/।{2,}/g, '। ')
+    .replace(/!{2,}/g, '! ')
+    .replace(/\?{2,}/g, '? ')
+    .replace(/([?!])।/g, '$1')
+    .replace(/—|–/g, ', ')
+    // Preserve natural dialogue pause before quoted speech instead of deleting quotes flat
+    .replace(/([:ঃ]|\s)[“"‘](?=[^\s”"’])/g, ', ')
+    .replace(/[”"’](?=[।?!,;:…])/g, '')
+    .replace(/[”"’](?=\s|$)/g, '')
+    .replace(/[""“”'‘’]/g, '')
+    // Natural Bengali pronunciation for currency, temperatures & attached/spaced units (e.g., 5kg AND 5 kg!)
+    .replace(/৳\s*(\d[\d০-৯.,]*)/g, '$1 টাকা')
+    .replace(/(\d[\d০-৯.,]*)\s*৳/g, '$1 টাকা')
+    .replace(/(\d[\d০-৯.,]*)\s*(?:Tk\.?|BDT)\b/gi, '$1 টাকা')
+    .replace(/(\d[\d০-৯.,]*)\s*°\s*C/gi, '$1 ডিগ্রি সেলসিয়াস')
+    .replace(/(\d[\d০-৯.,]*)\s*°\s*F/gi, '$1 ডিগ্রি ফারেনহাইট')
+    .replace(/(\d[\d০-৯.,]*)\s*%/g, '$1 শতাংশ')
+    .replace(/(\d[\d০-৯.,]*)\s*kg\b/gi, '$1 কেজি')
+    .replace(/(\d[\d০-৯.,]*)\s*mg\b/gi, '$1 মিলিগ্রাম')
+    .replace(/(\d[\d০-৯.,]*)\s*gm?\b/gi, '$1 গ্রাম')
+    .replace(/(\d[\d০-৯.,]*)\s*ml\b/gi, '$1 মিলিলিটার')
+    .replace(/(\d[\d০-৯.,]*)\s*km\b/gi, '$1 কিলোমিটার')
+    .replace(/(\d[\d০-৯.,]*)\s*cm\b/gi, '$1 সেন্টিমিটার')
+    .replace(/(\d[\d০-৯.,]*)\s*mm\b/gi, '$1 মিলিমিটার')
+    .replace(/(\d[\d০-৯.,]*)\s*(?:ltr|litre|liter)s?\b/gi, '$1 লিটার')
+    .replace(/(\d[\d০-৯.,]*)\s*ft\b/gi, '$1 ফুট')
+    .replace(/(\d[\d০-৯.,]*)\s*hr?s?\b/gi, '$1 ঘণ্টা')
+    .replace(/(\d[\d০-৯.,]*)\s*mins?\b/gi, '$1 মিনিট')
+    .replace(/(\d[\d০-৯.,]*)\s*secs?\b/gi, '$1 সেকেন্ড')
+    // Titles & common abbreviations/acronyms
+    .replace(/\bDr\./gi, 'ডাক্তার ')
+    .replace(/\bProf\./gi, 'প্রফেসর ')
+    .replace(/\bMr\./gi, 'জনাব ')
+    .replace(/\bMrs\./gi, 'মিসেস ')
+    .replace(/\bvs\.?\b/gi, 'বনাম')
+    .replace(/\bDVM\b/g, 'ডি ভি এম')
+    .replace(/\bGAU\b/g, 'জি এ ইউ')
+    .replace(/\bDNA\b/g, 'ডি এন এ')
+    .replace(/\bRNA\b/g, 'আর এন এ')
+    .replace(/\bFMD\b/g, 'এফ এম ডি')
+    .replace(/\bPPR\b/g, 'পি পি আর')
+    .replace(/\bLSD\b/g, 'এল এস ডি')
+    .replace(/\bRBC\b/g, 'আর বি সি')
+    .replace(/\bWBC\b/g, 'ডব্লিউ বি সি')
+    .replace(/\bCBC\b/g, 'সি বি সি')
+    .replace(/\bECG\b/g, 'ই সি জি')
+    .replace(/\bICU\b/g, 'আই সি ইউ')
+    .replace(/\bOPD\b/g, 'ও পি ডি')
+    .replace(/\bWHO\b/g, 'হু')
+    .replace(/\bpH\b/g, 'পি এইচ')
+    .replace(/\bAI\b/g, 'এ আই')
+    .replace(/\bBD\b/g, 'বিডি')
+    .replace(/\bVIP\b/g, 'ভি আই পি')
+    .replace(/\bGPS\b/g, 'জি পি এস')
+    .replace(/\bCCTV\b/g, 'সি সি টিভি')
+    .replace(/\bHD\b/g, 'এইচ ডি')
+    .replace(/\bMP3\b/gi, 'এমপি থ্রি')
+    .replace(/\bMP4\b/gi, 'এমপি ফোর')
+    .replace(/\bPDF\b/gi, 'পিডিএফ')
+    .replace(/\bOK\b/gi, 'ওকে')
+    .replace(/\bYouTube\b/gi, 'ইউটিউব')
+    .replace(/\bFacebook\b/gi, 'ফেসবুক')
+    .replace(/\bInstagram\b/gi, 'ইনস্টাগ্রাম')
+    .replace(/\bTikTok\b/gi, 'টিকটক')
+    .replace(/\bShorts\b/gi, 'শর্টস')
+    .replace(/\bReels\b/gi, 'রিলস')
+    .replace(/\bVitamin\s+([A-E])\b/gi, 'ভিটামিন $1')
+    .replace(/\bkg\b/gi, 'কেজি')
+    .replace(/\bmg\b/gi, 'মিলিগ্রাম')
+    .replace(/\bgm\b/gi, 'গ্রাম')
+    .replace(/\bml\b/gi, 'মিলিলিটার')
+    .replace(/\bkm\b/gi, 'কিলোমিটার')
+    .replace(/\s+([।,?!;:])/g, '$1')
+    // Add space after punctuation EXCEPT colons/commas inside numbers/times like ১২:৩০ or 12:30
+    .replace(/([।?!;])([^\s])/g, '$1 $2')
+    .replace(/([,:])([^\s\d০-৯])/g, '$1 $2')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  // Replace ASCII digits with Bengali digits for consistent native Bengali number reading
+  const bnDigits = '০১২৩৪৫৬৭৮৯';
+  s = s.replace(/\d/g, (d) => bnDigits[Number(d)]);
+  return s;
+}
+
+type RealLifeMood =
+  | 'agony'
+  | 'crying'
+  | 'sigh_exhaust'
+  | 'regret'
+  | 'fear'
+  | 'anger'
+  | 'discomfort'
+  | 'restless'
+  | 'shock'
+  | 'whisper'
+  | 'sad'
+  | 'love'
+  | 'laugh'
+  | 'nostalgia'
+  | 'relief'
+  | 'sarcasm'
+  | 'inspire'
+  | 'happy'
+  | 'jealousy'
+  | 'betrayal'
+  | 'determination'
+  | 'gratitude'
+  | 'loneliness'
+  | 'pleading'
+  | 'pride'
+  | 'boredom'
+  | 'wonder'
+  | 'rain_mood'
+  | 'sun_warmth'
+  | 'shade_calm'
+  | 'storm_drama'
+  | 'calm';
+
+function stripVocalTags(raw: string): string {
+  return raw
+    .replace(/<(?:sigh|gasp|breath|laugh|chuckle|cry|sob|whisper|cough|groan)>/gi, ' ')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
+function detectDominantMood(raw: string): RealLifeMood {
+  if (/যন্ত্রণা|তীব্র ব্যথা|ছটফট|আর্তনাদ|জ্বালা|মরে যাচ্ছি|বুক ফেটে|অসহ্য ব্যথা|শরীর ভেঙে|ব্যথায়/.test(raw)) {
+    return 'agony';
+  }
+  if (/কান্না|কাঁদ|অশ্রু|ফুঁপিয়ে|চোখ ভিজে|চোখের জল|চোখে পানি|হাউমাউ/.test(raw)) {
+    return 'crying';
+  }
+  if (/দীর্ঘশ্বাস|হায়রে|হায়|আহারে|উফ|ক্লান্ত|হাঁপিয়ে|পারছি না আর|হাল ছেড়ে|নিঃশেষ|থেকে লাভ কী/.test(raw)) {
+    return 'sigh_exhaust';
+  }
+  if (/বিশ্বাসঘাতক|প্রতারণা|ধোঁকা|বেঈমান|পিঠে ছুরি|মিথ্যা আশ্বাস/.test(raw)) {
+    return 'betrayal';
+  }
+  if (/ঈর্ষা|হিংসা|জ্বলে পুড়ে|সহ্য হয় না|অন্যের ভালো/.test(raw)) {
+    return 'jealousy';
+  }
+  if (/মিনতি|আকুতি|অনুনয়|হাত জোড়|দয়া করে|ক্ষমা করে দাও|ভিক্ষা|ফিরে এসো/.test(raw)) {
+    return 'pleading';
+  }
+  if (/ভুল করেছি|ভুল করেছিলাম|আক্ষেপ|আফসোস|অনুতাপ|ক্ষমা|হারিয়ে ফেললাম|যদি আগে|ইশ|কেন যে/.test(raw)) {
+    return 'regret';
+  }
+  if (/ঝড়|বজ্রপাত|বিদ্যুৎ|তুফান|কালো মেঘ|প্রচণ্ড বাতাস|ঘূর্ণিঝড়|বাজ পড়ল/.test(raw)) {
+    return 'storm_drama';
+  }
+  if (/ভয়|আতঙ্ক|শিউরে|আঁতকে|কাঁপছি|কাঁপছে|ভীত|ভূত|বিপদ|সর্বনাশ|অজানা|অন্ধকার/.test(raw)) {
+    return 'fear';
+  }
+  if (/রাগ|ক্রোধ|ক্ষোভ|রেগে|চিৎকার|ধমক|বদমাশ|অন্যায়|সহ্য করব না|থামো|বের হও|বিরক্ত/.test(raw)) {
+    return 'anger';
+  }
+  if (/অস্বস্তি|লজ্জা|দ্বিধা|ইতস্তত|সংকোচ|ঘৃণা|বিবমিষা|ভালো লাগছে না|কেমন যেন লাগছে/.test(raw)) {
+    return 'discomfort';
+  }
+  if (/অশান্তি|অস্থির|উদ্বেগ|টেনশন|দুশ্চিন্তা|ঘুম আসে না|পাগল হয়ে|কী হবে|মনে শান্তি নেই|ছটফটানি/.test(raw)) {
+    return 'restless';
+  }
+  if (/একাকী|নিঃসঙ্গ|নির্জন|কেউ নেই|ফাঁকা বাড়ি|নিঃশব্দে বসে/.test(raw)) {
+    return 'loneliness';
+  }
+  if (/হঠাৎ|চমক|অবিশ্বাস্য|কী হলো|সত্যি নাকি|ওহ|আরে|অবাক|বিস্মিত/.test(raw)) {
+    return 'shock';
+  }
+  if (/ফিসফিস|চুপিচুপি|গোপন|কেউ শুনবে|আস্তে বলো|চুপ করো/.test(raw)) {
+    return 'whisper';
+  }
+  if (/দুঃখ|কষ্ট|ব্যথা|একা|মন খারাপ|মনখারাপ|হতাশ|ভেঙে|শূন্য|বিদায়|মিস করছি|চলে গেল/.test(raw)) {
+    return 'sad';
+  }
+  if (/বৃষ্টি|বর্ষা|টাপুরটুপুর|মেঘলা|শ্রাবণ|বাদল|ভিজছি|ঝমঝম/.test(raw)) {
+    return 'rain_mood';
+  }
+  if (/ছায়া|বটতলা|ঠান্ডা হাওয়া|শীতল বাতাস|সন্ধ্যা|বিকেল|নদীর ধারে|শান্ত ছায়া/.test(raw)) {
+    return 'shade_calm';
+  }
+  if (/রোদ|রৌদ্র|সকালের আলো|ভোরের আলো|সূর্যোদয়|ভোর|মিষ্টি রোদ|সোনালী আলো/.test(raw)) {
+    return 'sun_warmth';
+  }
+  if (/কৃতজ্ঞ|শুকরিয়া|ধন্যবাদ|দোয়া করি|আশীর্বাদ|ঋণী/.test(raw)) {
+    return 'gratitude';
+  }
+  if (/স্বস্তি|আলহামদুলিল্লাহ|বাঁচলাম|অবশেষে|শান্তি পেলাম|ঠিক হয়ে গেল|নিশ্চিন্ত/.test(raw)) {
+    return 'relief';
+  }
+  if (/স্মৃতি|পুরনো|ছোটবেলা|আগের দিন|মনে পড়ে|কত বছর|সেই দিনগুলো/.test(raw)) {
+    return 'nostalgia';
+  }
+  if (/মুগ্ধ|অপূর্ব দৃশ্য|স্বপ্নের মতো|বিস্ময়|তাকিয়ে রইলাম|অদ্ভুত সুন্দর/.test(raw)) {
+    return 'wonder';
+  }
+  if (/আচ্ছা তাই নাকি|বাহ কী কাণ্ড|তামাশা|বাহানা|ঢং|মশকরা/.test(raw)) {
+    return 'sarcasm';
+  }
+  if (/বিরক্তি|একঘেয়ে|ভালো লাগেনা|বিরক্তিকর|আবার সেই/.test(raw)) {
+    return 'boredom';
+  }
+  if (/ভালোবাস|মায়া|আদর|হৃদয়|প্রিয়|কোমল|স্নেহ|মমতা|জড়িয়ে/.test(raw)) {
+    return 'love';
+  }
+  if (/খিলখিল|হাস|হেসে|কৌতুক|মজা করে|ঠাট্টা/.test(raw)) {
+    return 'laugh';
+  }
+  if (/দৃঢ় সংকল্প|জেদ|প্রতিজ্ঞা|হার মানব না|অবশ্যই পারব|করেই ছাড়ব/.test(raw)) {
+    return 'determination';
+  }
+  if (/গর্ব|অহংকার|মাথা উঁচু|সফলতা|সম্মান/.test(raw)) {
+    return 'pride';
+  }
+  if (/আনন্দ|খুশি|বাহ|অপূর্ব|অসাধারণ|দারুণ|জিত|সফল|উৎসব/.test(raw)) {
+    return 'happy';
+  }
+  if (/সাবাশ|শাবাশ|চলো|উঠে দাঁড়াও|বিশ্বাস|হিম্মত|শক্তি|জয়|এগিয়ে যাও|স্বপ্ন/.test(raw)) {
+    return 'inspire';
+  }
+  return 'calm';
+}
+
+const REAL_LIFE_ACTING_PROFILES: Record<RealLifeMood, string> = {
+  agony: 'Voice tight with real physical or emotional pain and agony, slow strained trembling breath, raw heartfelt suffering, heavy organic pauses.',
+  crying: 'Voice choked with quiet tears and heartbreak, fragile trembling cadence, soft breathy inhale between phrases, deeply vulnerable and genuine.',
+  sigh_exhaust: 'Heavy, weary, exhausted real human tone with a natural deep sigh, slow unhurried weight, quiet resignation.',
+  regret: 'Deeply wistful and remorseful voice carrying honest human regret, gentle sighing weight, lingering pauses on painful words.',
+  fear: 'Tense, hushed, shaken voice full of real fear and dread, slightly unsteady breath, nervous quiet urgency.',
+  anger: 'Sharp, tight, genuinely angry human tone with controlled fury, firm forceful consonant punch, charged breathing.',
+  discomfort: 'Slightly hesitant, awkward, uneasy voice with realistic micro-pauses, guarded muted tone conveying discomfort and embarrassment.',
+  restless: 'Anxious, unsettled, restless pacing with slightly hurried uneven breath, worried tension underneath every word.',
+  shock: 'Genuine startled gasp and sudden drop in breath, amazed disbelief, crisp human reaction before continuing.',
+  whisper: 'Intimate, quiet, breathy close-mic whisper keeping a real secret, soft air around every syllable.',
+  sad: 'Quiet, heavy, tender sorrowful voice with genuine human ache, soft trailing endings and unhurried pauses.',
+  love: 'Warm, close, affectionate, tender human voice smiling softly with heartfelt care and gentleness.',
+  laugh: 'Warm, playful, genuinely amused human voice with a light natural chuckle and bright relaxed smile.',
+  nostalgia: 'Soft, warm, reflective nostalgic tone recalling cherished past memories with gentle bittersweet affection.',
+  relief: 'Soft relaxed exhale of real relief, shoulders dropping, warm reassuring calm returning to the voice.',
+  sarcasm: 'Subtle wry conversational tone with playful raised-eyebrow dryness, completely natural everyday speech.',
+  inspire: 'Grounded, heartfelt, proud human conviction filled with steady courage and warm quiet strength.',
+  happy: 'Bright, smiling, genuinely joyful everyday voice full of warmth and natural lively energy.',
+  jealousy: 'Tight, guarded, subtly bitter human tone holding back envy and simmering resentment.',
+  betrayal: 'Stunned, shattered, bitterly hurt human voice trembling with disbelief at a painful betrayal.',
+  determination: 'Firm, steady, deeply determined voice full of unshakable resolve and quiet grit.',
+  gratitude: 'Warm, humble, deeply thankful voice glowing with genuine heartfelt gratitude and blessing.',
+  loneliness: 'Quiet, spacious, softly aching lonely voice fading gently into stillness.',
+  pleading: 'Fragile, earnest, trembling voice pleading softly from the heart with hopeful vulnerability.',
+  pride: 'Chest-up, dignified, warmly proud human tone speaking with calm hard-earned confidence.',
+  boredom: 'Slightly flat, unhurried, mildly weary everyday tone conveying quiet boredom and monotony.',
+  wonder: 'Soft breathy tone of childlike wonder and quiet amazement soaking in something breathtaking.',
+  rain_mood: 'Cozy, gentle, slightly wistful rainy-day tone speaking softly as if watching monsoon raindrops outside the window.',
+  sun_warmth: 'Bright, airy, fresh sunlit morning voice radiating open warmth, clarity, and gentle optimism.',
+  shade_calm: 'Cool, restful, peaceful shaded-afternoon voice with unhurried breezy calm and serenity.',
+  storm_drama: 'Gripping, tense, dramatic storm-night voice echoing sudden thunderous urgency and electric suspense.',
+  calm: 'Warm, relaxed, natural everyday Bangladeshi storytelling voice talking softly to a close friend.',
+};
+
+const REAL_LIFE_HUMAN_CORE =
+  'Speak like an ordinary, real-life Bangladeshi person sharing a deeply personal story with a close friend — NEVER like a newsreader, radio announcer, narrator robot, or AI voice. Use natural human micro-breaths, subtle organic pauses between thoughts, authentic Dhaka Bengali cadence, and genuine raw emotion.';
+
+function buildRealLifeActingStyle(text: string, incomingStyle: string): string {
+  const mood = detectDominantMood(text);
+  const moodProfile = REAL_LIFE_ACTING_PROFILES[mood];
+  const cleanIncoming = stripVocalTags(incomingStyle);
+  const parts = [REAL_LIFE_HUMAN_CORE, moodProfile];
+  if (cleanIncoming && !/newsreader/i.test(cleanIncoming)) {
+    parts.push(cleanIncoming);
+  }
+  return parts.join(' ').slice(0, 480);
+}
+
+function enrichTextForGeminiFlashTts(raw: string): string {
+  const clean = raw.trim();
+  if (!clean) return '';
+  // Respect user-supplied vocal tags if they already wrote any
+  if (/<(?:sigh|gasp|breath|laugh)>/i.test(clean)) return clean;
+
+  const sentences = clean
+    .split(/(?<=[।?!…\n])\s*/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  let tagsUsed = 0;
+  const maxTags = Math.min(5, Math.max(1, Math.ceil(sentences.length / 2)));
+
+  return sentences
+    .map((sent, idx) => {
+      if (tagsUsed >= maxTags) return sent;
+      const mood = detectDominantMood(sent);
+      if (
+        (mood === 'agony' ||
+          mood === 'crying' ||
+          mood === 'sigh_exhaust' ||
+          mood === 'regret' ||
+          mood === 'sad' ||
+          mood === 'relief' ||
+          mood === 'loneliness' ||
+          mood === 'betrayal' ||
+          mood === 'pleading') &&
+        (idx === 0 || sent.length >= 16)
+      ) {
+        tagsUsed++;
+        return `<sigh> ${sent}`;
+      }
+      if ((mood === 'fear' || mood === 'shock' || mood === 'storm_drama') && (idx === 0 || sent.length >= 12)) {
+        tagsUsed++;
+        return `<gasp> ${sent}`;
+      }
+      if (mood === 'laugh' && /হাস|খিলখিল|মজা|কৌতুক/.test(sent)) {
+        tagsUsed++;
+        return `<laugh> ${sent}`;
+      }
+      if (
+        (mood === 'anger' ||
+          mood === 'restless' ||
+          mood === 'discomfort' ||
+          mood === 'jealousy' ||
+          mood === 'determination') &&
+        idx > 0 &&
+        idx % 2 === 1
+      ) {
+        tagsUsed++;
+        return `<breath> ${sent}`;
+      }
+      if (
+        (mood === 'rain_mood' || mood === 'shade_calm' || mood === 'wonder') &&
+        idx > 0 &&
+        sent.length >= 30
+      ) {
+        tagsUsed++;
+        return `<breath> ${sent}`;
+      }
+      if (idx > 0 && sent.length >= 55 && tagsUsed < maxTags && idx % 3 === 0) {
+        tagsUsed++;
+        return `<breath> ${sent}`;
+      }
+      return sent;
+    })
+    .join(' ');
+}
+
+function moodToProsody(mood: RealLifeMood): {
+  rateDelta: number;
+  pitchDelta: number;
+  pauseMs: number;
+  hasSigh: boolean;
+} {
+  switch (mood) {
+    case 'agony':
+      return { rateDelta: -9, pitchDelta: 0, pauseMs: 560, hasSigh: true };
+    case 'crying':
+      return { rateDelta: -10, pitchDelta: 0, pauseMs: 620, hasSigh: true };
+    case 'sigh_exhaust':
+      return { rateDelta: -8, pitchDelta: 0, pauseMs: 580, hasSigh: true };
+    case 'loneliness':
+      return { rateDelta: -8, pitchDelta: 0, pauseMs: 580, hasSigh: true };
+    case 'betrayal':
+      return { rateDelta: -6, pitchDelta: 0, pauseMs: 500, hasSigh: true };
+    case 'pleading':
+      return { rateDelta: -7, pitchDelta: 0, pauseMs: 460, hasSigh: true };
+    case 'regret':
+      return { rateDelta: -7, pitchDelta: 0, pauseMs: 520, hasSigh: true };
+    case 'sad':
+      return { rateDelta: -6, pitchDelta: 0, pauseMs: 460, hasSigh: true };
+    case 'rain_mood':
+      return { rateDelta: -5, pitchDelta: 0, pauseMs: 450, hasSigh: false };
+    case 'shade_calm':
+      return { rateDelta: -4, pitchDelta: 0, pauseMs: 400, hasSigh: false };
+    case 'sun_warmth':
+      return { rateDelta: 1, pitchDelta: 0, pauseMs: 280, hasSigh: false };
+    case 'storm_drama':
+      return { rateDelta: 3, pitchDelta: 0, pauseMs: 360, hasSigh: false };
+    case 'fear':
+      return { rateDelta: -5, pitchDelta: 0, pauseMs: 480, hasSigh: false };
+    case 'anger':
+      return { rateDelta: 5, pitchDelta: 0, pauseMs: 260, hasSigh: false };
+    case 'jealousy':
+      return { rateDelta: -2, pitchDelta: 0, pauseMs: 380, hasSigh: false };
+    case 'determination':
+      return { rateDelta: 2, pitchDelta: 0, pauseMs: 300, hasSigh: false };
+    case 'gratitude':
+      return { rateDelta: -3, pitchDelta: 0, pauseMs: 360, hasSigh: false };
+    case 'pride':
+      return { rateDelta: 0, pitchDelta: 0, pauseMs: 340, hasSigh: false };
+    case 'boredom':
+      return { rateDelta: -4, pitchDelta: 0, pauseMs: 420, hasSigh: false };
+    case 'wonder':
+      return { rateDelta: -3, pitchDelta: 0, pauseMs: 400, hasSigh: false };
+    case 'discomfort':
+      return { rateDelta: -4, pitchDelta: 0, pauseMs: 420, hasSigh: false };
+    case 'restless':
+      return { rateDelta: 4, pitchDelta: 0, pauseMs: 320, hasSigh: false };
+    case 'shock':
+      return { rateDelta: 2, pitchDelta: 0, pauseMs: 460, hasSigh: false };
+    case 'whisper':
+      return { rateDelta: -6, pitchDelta: 0, pauseMs: 440, hasSigh: false };
+    case 'relief':
+      return { rateDelta: -4, pitchDelta: 0, pauseMs: 480, hasSigh: true };
+    case 'nostalgia':
+      return { rateDelta: -5, pitchDelta: 0, pauseMs: 420, hasSigh: false };
+    case 'sarcasm':
+      return { rateDelta: -2, pitchDelta: 0, pauseMs: 320, hasSigh: false };
+    case 'love':
+      return { rateDelta: -4, pitchDelta: 0, pauseMs: 340, hasSigh: false };
+    case 'laugh':
+    case 'happy':
+      return { rateDelta: 3, pitchDelta: 0, pauseMs: 250, hasSigh: false };
+    case 'inspire':
+      return { rateDelta: 1, pitchDelta: 0, pauseMs: 320, hasSigh: false };
+    default:
+      return { rateDelta: 0, pitchDelta: 0, pauseMs: 280, hasSigh: false };
+  }
+}
+
+/**
+ * Story-aware emotional phrase grouper for free unlimited Neural Bengali voices:
+ * Keeps flowing sentences continuous (zero choppiness!) while inserting genuine
+ * human breathing pauses strictly when the story shifts emotion (pain, sigh, fear, anger, joy).
+ */
+function splitIntoExpressivePhrases(text: string): ExpressivePhrase[] {
+  const normalized = normalizeBengaliForNaturalSpeech(stripVocalTags(smartJoinBengaliLines(text)));
+  if (!normalized) return [];
+
+  const sentences = normalized
+    .split(/(?<=[।?!…])\s+/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+
+  if (sentences.length === 0) return [];
+
+  const chunks: Array<{ text: string; mood: RealLifeMood }> = [];
+  for (const sent of sentences) {
+    const mood = detectDominantMood(sent);
+    const prev = chunks[chunks.length - 1];
+    // Split on meaningful emotional shift so pain/sigh/fear/anger gets its own breathing pause & cadence
+    const strongMoodShift =
+      prev &&
+      prev.mood !== mood &&
+      !(prev.mood === 'calm' && mood === 'calm') &&
+      prev.text.length >= 45;
+    if (prev && !strongMoodShift && prev.text.length + sent.length + 1 <= 780) {
+      prev.text = `${prev.text} ${sent}`;
+      if (prev.mood === 'calm' && mood !== 'calm') prev.mood = mood;
+    } else if (sent.length > 780) {
+      const subParts = splitForFreeTts(sent, 700);
+      for (const sp of subParts) {
+        chunks.push({ text: sp, mood });
+      }
+    } else {
+      chunks.push({ text: sent, mood });
+    }
+  }
+
+  return chunks.map((ch) => {
+    const pros = moodToProsody(ch.mood);
+    return {
+      text: ch.text,
+      rateDelta: pros.rateDelta,
+      pitchDelta: 0,
+      pauseMs: pros.pauseMs,
+      hasSigh: pros.hasSigh,
+    };
+  });
 }
 
 async function runEdgeTtsOnce(
@@ -640,19 +1677,22 @@ async function runEdgeTtsOnce(
   voice: string,
   locale: string,
   rateStr?: string,
-  pitchStr?: string
+  outputFormat: OUTPUT_FORMAT = OUTPUT_FORMAT.AUDIO_24KHZ_96KBITRATE_MONO_MP3,
+  skipNormalize = false
 ): Promise<Buffer> {
   const tts = new MsEdgeTTS();
   try {
-    await tts.setMetadata(voice, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3, {
+    await tts.setMetadata(voice, outputFormat, {
       voiceLocale: locale,
     });
-    const safeText = escapeXml(text.replace(/\s+/g, ' ').trim());
-    const opts = rateStr && pitchStr ? { rate: rateStr, pitch: pitchStr } : undefined;
-    const { audioStream } = opts ? tts.toStream(safeText, opts) : tts.toStream(safeText);
+    const safeText = escapeXml(skipNormalize ? text : normalizeBengaliForNaturalSpeech(text));
+    // Never pass pitch shift — untouched 0Hz native voice eliminates metallic/robotic shimmer!
+    const { audioStream } = rateStr
+      ? tts.toStream(safeText, { rate: rateStr })
+      : tts.toStream(safeText);
     const chunks: Buffer[] = [];
     await new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error('EDGE_TTS_TIMEOUT')), 20000);
+      const timer = setTimeout(() => reject(new Error('EDGE_TTS_TIMEOUT')), 24000);
       audioStream.on('data', (d: Buffer) => chunks.push(d));
       audioStream.on('end', () => {
         clearTimeout(timer);
@@ -710,7 +1750,7 @@ function splitForFreeTts(text: string, maxLen = 175): string[] {
   });
 }
 
-async function synthesizeGoogleTranslateFallback(text: string): Promise<Buffer> {
+async function synthesizeGoogleTranslateFallback(text: string): Promise<Buffer[]> {
   const chunks = splitForFreeTts(text, 175);
   const mp3Parts: Buffer[] = [];
   for (const chunk of chunks) {
@@ -728,36 +1768,59 @@ async function synthesizeGoogleTranslateFallback(text: string): Promise<Buffer> 
     if (arr.length < 200) throw new Error('GTTS_EMPTY');
     mp3Parts.push(arr);
   }
-  return Buffer.concat(mp3Parts);
+  return mp3Parts;
 }
 
 async function synthesizeFreeNeuralBengali(
   text: string,
   cfg: NeuralVoiceConfig,
-  style: string
-): Promise<{ data: string; mimeType: string; provider: 'neural_free' | 'gtts_free' }> {
-  const { rateDelta, pitchDelta } = styleToProsodyOffset(style);
-  const ratePct = Math.max(-22, Math.min(22, cfg.baseRate + rateDelta));
-  const pitchHz = Math.max(-14, Math.min(12, cfg.basePitch + pitchDelta));
-  const rateStr = `${ratePct >= 0 ? '+' : ''}${ratePct}%`;
-  const pitchStr = `${pitchHz >= 0 ? '+' : ''}${pitchHz}Hz`;
-
-  // Split very long passages into ~450-char slices for stable WebSocket synthesis
-  const slices = splitForFreeTts(text, 450);
+  style: string,
+  pace: string = 'normal'
+): Promise<{
+  data: string;
+  parts: string[];
+  pausesMs: number[];
+  sighs: boolean[];
+  mimeType: string;
+  provider: 'neural_free' | 'gtts_free';
+}> {
+  const { rateDelta: globalRateDelta } = styleToProsodyOffset(style);
+  const paceOffset = pace === 'slow' ? -10 : pace === 'fast' ? 11 : 0;
+  const phrases = splitIntoExpressivePhrases(text);
   const audioParts: Buffer[] = [];
+  const pausesMs: number[] = [];
+  const sighs: boolean[] = [];
 
   try {
-    for (const slice of slices) {
+    for (const phrase of phrases) {
+      const ratePct = Math.max(
+        -14,
+        Math.min(12, cfg.baseRate + paceOffset + Math.round(globalRateDelta * 0.25) + Math.round(phrase.rateDelta * 0.35))
+      );
+      // Only send rate SSML when clearly shifted (slow/fast); plain untouched synthesis sounds most human!
+      const useRate = Math.abs(ratePct) >= 5 ? `${ratePct >= 0 ? '+' : ''}${ratePct}%` : undefined;
+      const fmt96 = OUTPUT_FORMAT.AUDIO_24KHZ_96KBITRATE_MONO_MP3;
+      const fmt48 = OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3;
+
       let buf: Buffer | null = null;
-      const attempts: Array<() => Promise<Buffer>> = [
-        () => runEdgeTtsOnce(slice, cfg.voice, cfg.locale, rateStr, pitchStr),
-        () => runEdgeTtsOnce(slice, cfg.voice, cfg.locale),
-        () => runEdgeTtsOnce(slice, cfg.fallbackVoice, cfg.fallbackLocale),
-      ];
+      const attempts: Array<() => Promise<Buffer>> = cfg.plainOnly
+        ? [
+            () => runEdgeTtsOnce(phrase.text, cfg.voice, cfg.locale, undefined, fmt96, true),
+            () => runEdgeTtsOnce(phrase.text, cfg.voice, cfg.locale, undefined, fmt96, true),
+            () => runEdgeTtsOnce(phrase.text, cfg.fallbackVoice, cfg.fallbackLocale, undefined, fmt96, true),
+            () => runEdgeTtsOnce(phrase.text, cfg.voice, cfg.locale, undefined, fmt48, true),
+          ]
+        : [
+            () => runEdgeTtsOnce(phrase.text, cfg.voice, cfg.locale, useRate, fmt96, true),
+            () => runEdgeTtsOnce(phrase.text, cfg.voice, cfg.locale, undefined, fmt96, true),
+            () => runEdgeTtsOnce(phrase.text, cfg.fallbackVoice, cfg.fallbackLocale, undefined, fmt96, true),
+            () => runEdgeTtsOnce(phrase.text, cfg.fallbackVoice, cfg.fallbackLocale, undefined, fmt48, true),
+          ];
       let lastErr: unknown;
-      for (const fn of attempts) {
+      for (let ai = 0; ai < attempts.length; ai++) {
         try {
-          buf = await fn();
+          if (ai > 0) await new Promise((r) => setTimeout(r, 260));
+          buf = await attempts[ai]();
           break;
         } catch (err) {
           lastErr = err;
@@ -765,17 +1828,25 @@ async function synthesizeFreeNeuralBengali(
       }
       if (!buf) throw lastErr ?? new Error('EDGE_ALL_FAILED');
       audioParts.push(buf);
+      pausesMs.push(phrase.pauseMs);
+      sighs.push(phrase.hasSigh);
     }
     return {
       data: Buffer.concat(audioParts).toString('base64'),
+      parts: audioParts.map((b) => b.toString('base64')),
+      pausesMs,
+      sighs,
       mimeType: 'audio/mpeg',
       provider: 'neural_free',
     };
   } catch (edgeErr) {
     console.warn('[Free Neural TTS fallback -> gTTS]', edgeErr instanceof Error ? edgeErr.message : String(edgeErr));
-    const gttsBuf = await synthesizeGoogleTranslateFallback(text);
+    const gttsParts = await synthesizeGoogleTranslateFallback(text);
     return {
-      data: gttsBuf.toString('base64'),
+      data: Buffer.concat(gttsParts).toString('base64'),
+      parts: gttsParts.map((b) => b.toString('base64')),
+      pausesMs: gttsParts.map(() => 280),
+      sighs: gttsParts.map(() => false),
       mimeType: 'audio/mpeg',
       provider: 'gtts_free',
     };
@@ -783,8 +1854,16 @@ async function synthesizeFreeNeuralBengali(
 }
 
 async function synthesizeFreeMultiSpeaker(
-  segments: MultiSegmentInput[]
-): Promise<{ data: string; mimeType: string; provider: 'neural_free' | 'gtts_free' }> {
+  segments: MultiSegmentInput[],
+  pace: string = 'normal'
+): Promise<{
+  data: string;
+  parts: string[];
+  pausesMs: number[];
+  sighs: boolean[];
+  mimeType: string;
+  provider: 'neural_free' | 'gtts_free';
+}> {
   // Group consecutive same-speaker turns so conversation stays smooth and fast
   const grouped: Array<{ speaker: string; text: string; style: string }> = [];
   for (const seg of segments) {
@@ -796,16 +1875,28 @@ async function synthesizeFreeMultiSpeaker(
     }
   }
 
-  const parts: Buffer[] = [];
+  const rawParts: Buffer[] = [];
+  const base64Parts: string[] = [];
+  const pausesMs: number[] = [];
+  const sighs: boolean[] = [];
   let usedProvider: 'neural_free' | 'gtts_free' = 'neural_free';
   for (const grp of grouped) {
     const cfg = NEURAL_SPEAKER_MAP[grp.speaker] ?? NEURAL_SPEAKER_MAP.narrator;
-    const res = await synthesizeFreeNeuralBengali(grp.text, cfg, grp.style);
+    const res = await synthesizeFreeNeuralBengali(grp.text, cfg, grp.style, pace);
     if (res.provider === 'gtts_free') usedProvider = 'gtts_free';
-    parts.push(Buffer.from(res.data, 'base64'));
+    for (let i = 0; i < res.parts.length; i++) {
+      const p = res.parts[i];
+      base64Parts.push(p);
+      rawParts.push(Buffer.from(p, 'base64'));
+      pausesMs.push(res.pausesMs[i] ?? 260);
+      sighs.push(Boolean(res.sighs[i]));
+    }
   }
   return {
-    data: Buffer.concat(parts).toString('base64'),
+    data: Buffer.concat(rawParts).toString('base64'),
+    parts: base64Parts,
+    pausesMs,
+    sighs,
     mimeType: 'audio/mpeg',
     provider: usedProvider,
   };
@@ -817,7 +1908,15 @@ async function startServer() {
   app.use(express.json({ limit: '128kb' }));
 
   app.get('/api/health', (_req: Request, res: Response) => {
-    res.json({ ok: true, ttsConfigured: Boolean(process.env.GEMINI_API_KEY) });
+    const quota = buildQuotaStatus();
+    res.json({
+      ok: true,
+      ttsConfigured: Boolean(process.env.GEMINI_API_KEY),
+      geminiActive: Boolean(quota.flash.ready || quota.lite.ready),
+      geminiFlashReady: quota.flash.ready,
+      geminiLiteReady: quota.lite.ready,
+      quota,
+    });
   });
 
   /**
@@ -877,7 +1976,7 @@ Then for each numbered line return an item in "directions" with:
 - keyTerm: if the line teaches a science/veterinary/important concept, write a short 2-5 word Bengali takeaway badge (e.g., "অ্যান্টিবডি = শরীরের সৈনিক" or "কোষ = জীবের একক"). Empty string otherwise.
 - compareLeftTitle / compareLeftText / compareRightTitle / compareRightText: ONLY fill these when the line contrasts two things (e.g., before vs after, without vaccine vs with vaccine, sick vs healthy); leave empty strings otherwise.
 - flowSteps: optional array of 2-4 very short Bengali words/phrases when the line explains a step-by-step chain (e.g., ["ভাইরাস প্রবেশ", "জ্বর", "পরীক্ষা", "টিকা"]). Empty array otherwise.
-- style: concise 8-16 word ENGLISH voice-acting direction describing pacing, breath, warmth, sighs, regret (আক্ষেপ), sorrow, joy, suspense whisper, or clear teacher emphasis.`;
+- style: vivid 12-22 word ENGLISH real-life voice-acting direction describing EXACT raw human feeling (agony/pain, choked crying, weary deep sigh, regret/remorse, terror/fear, furious anger, awkward discomfort/shame, anxious restlessness, startled shock, intimate whisper, nostalgic warmth, relief, wry sarcasm, laughter, love, pride, or friendly everyday Bangladeshi conversation). Tell the actor to sound like an ordinary real human, NEVER a newsreader or announcer.`;
 
     try {
       const interaction = await withRetry(() =>
@@ -1119,7 +2218,22 @@ Then for each numbered line return an item in "directions" with:
     }
 
     const mode = req.body?.mode === 'multi' ? 'multi' : 'single';
-    const hasGeminiKey = Boolean(process.env.GEMINI_API_KEY);
+    const rawEngine = typeof req.body?.engineMode === 'string' ? req.body.engineMode : '';
+    const engineMode: 'auto' | 'gemini_only' | 'free_only' =
+      rawEngine === 'gemini_only' || rawEngine === 'free_only'
+        ? rawEngine
+        : req.body?.preferFreeNeural
+        ? 'free_only'
+        : 'auto';
+    const hasGeminiKey = Boolean(process.env.GEMINI_API_KEY) && engineMode !== 'free_only';
+
+    if (engineMode === 'gemini_only' && !process.env.GEMINI_API_KEY) {
+      res.status(429).json({
+        error:
+          'এই সার্ভারে Gemini AI কী চালু নেই। "শুধু ফ্রি সার্ভার" অথবা "অটো" মোড ব্যবহার করুন।',
+      });
+      return;
+    }
 
     if (mode === 'multi') {
       const rawSegments = Array.isArray(req.body?.segments) ? req.body.segments : [];
@@ -1151,7 +2265,7 @@ Then for each numbered line return an item in "directions" with:
       }
 
       const speakerVoiceMap: Record<string, string> = {
-        narrator: 'Kore',
+        narrator: 'Fenrir',
         rafi: 'Puck',
         mina: 'Zephyr',
         dadu: 'Charon',
@@ -1177,8 +2291,8 @@ Then for each numbered line return an item in "directions" with:
             result = await synthesizeSingleSpeaker(
               segments.map((s) => s.text).join('\n\n'),
               speakerVoiceMap[uniqueSpeakerIds[0]] ?? 'Kore',
-              `${segments[0].style} Leave a clear natural pause at every paragraph break.`,
-              false
+              `${segments[0].style} Leave a clear natural human pause at every paragraph break.`,
+              true
             );
           } else {
             try {
@@ -1204,25 +2318,41 @@ Then for each numbered line return an item in "directions" with:
             audioBase64: result.data,
             mimeType: result.mimeType,
             provider: 'gemini',
+            quota: buildQuotaStatus(),
           });
           return;
         } catch (gemErr) {
-          console.warn('[TTS multi -> free Neural backup]', gemErr instanceof Error ? gemErr.message : String(gemErr));
+          const gemMsg = gemErr instanceof Error ? gemErr.message : String(gemErr);
+          if (engineMode === 'gemini_only') {
+            res.status(429).json({
+              error:
+                'Gemini AI ক্রেডিট / দৈনিক সীমা এখন শেষ হয়ে গেছে। "অটো" অথবা "শুধু ফ্রি সার্ভার" মোড বেছে নিলে সীমাহীন ফ্রি ভয়েস তৈরি হবে।',
+              quota: buildQuotaStatus(),
+            });
+            return;
+          }
+          console.warn('[TTS multi -> free Neural backup]', gemMsg);
         }
       }
 
       try {
-        const backup = await synthesizeFreeMultiSpeaker(segments);
+        const reqPace = typeof req.body?.pace === 'string' ? req.body.pace : 'normal';
+        const backup = await synthesizeFreeMultiSpeaker(segments, reqPace);
         res.json({
           audioBase64: backup.data,
+          audioPartsBase64: backup.parts,
+          partPausesMs: backup.pausesMs,
+          partSighs: backup.sighs,
           mimeType: backup.mimeType,
           provider: backup.provider,
+          quota: buildQuotaStatus(),
         });
         return;
       } catch (err) {
         console.error('[TTS backup error]', err instanceof Error ? err.message : String(err));
         res.status(502).json({
           error: 'ভয়েস তৈরি করা যায়নি। অনুগ্রহ করে একটু পর আবার চেষ্টা করুন অথবা মাইক/MP3 ব্যবহার করুন।',
+          quota: buildQuotaStatus(),
         });
         return;
       }
@@ -1244,7 +2374,8 @@ Then for each numbered line return an item in "directions" with:
 
     const rawVoice = typeof req.body?.voice === 'string' ? req.body.voice : 'Kore';
     const voice = ALLOWED_VOICES.has(rawVoice) ? rawVoice : 'Kore';
-    const expressive = Boolean(req.body?.expressive);
+    // Prefer expressive Gemini 3.8 Flash TTS by default so AI voices sound genuinely human
+    const expressive = req.body?.expressive !== false;
 
     const rawStyle = typeof req.body?.style === 'string' ? req.body.style.trim() : '';
     const style =
@@ -1261,25 +2392,45 @@ Then for each numbered line return an item in "directions" with:
           audioBase64: result.data,
           mimeType: result.mimeType,
           provider: 'gemini',
+          quota: buildQuotaStatus(),
         });
         return;
       } catch (gemErr) {
-        console.warn('[TTS single -> free Neural backup]', gemErr instanceof Error ? gemErr.message : String(gemErr));
+        const gemMsg = gemErr instanceof Error ? gemErr.message : String(gemErr);
+        if (engineMode === 'gemini_only') {
+          res.status(429).json({
+            error:
+              'Gemini AI ক্রেডিট / দৈনিক সীমা এখন শেষ হয়ে গেছে। "অটো" অথবা "শুধু ফ্রি সার্ভার" মোড বেছে নিলে সীমাহীন ফ্রি ভয়েস তৈরি হবে।',
+            quota: buildQuotaStatus(),
+          });
+          return;
+        }
+        console.warn('[TTS single -> free Neural backup]', gemMsg);
       }
     }
 
     try {
-      const cfg = NEURAL_API_VOICE_MAP[voice] ?? NEURAL_SPEAKER_MAP.narrator;
-      const backup = await synthesizeFreeNeuralBengali(text, cfg, style);
+      const reqPresetId = typeof req.body?.presetId === 'string' ? req.body.presetId : '';
+      const reqPace = typeof req.body?.pace === 'string' ? req.body.pace : 'normal';
+      const cfg =
+        NEURAL_PRESET_MAP[reqPresetId] ??
+        NEURAL_API_VOICE_MAP[voice] ??
+        NEURAL_SPEAKER_MAP.narrator;
+      const backup = await synthesizeFreeNeuralBengali(text, cfg, style, reqPace);
       res.json({
         audioBase64: backup.data,
+        audioPartsBase64: backup.parts,
+        partPausesMs: backup.pausesMs,
+        partSighs: backup.sighs,
         mimeType: backup.mimeType,
         provider: backup.provider,
+        quota: buildQuotaStatus(),
       });
     } catch (err) {
       console.error('[TTS backup error]', err instanceof Error ? err.message : String(err));
       res.status(502).json({
         error: 'ভয়েস তৈরি করা যায়নি। অনুগ্রহ করে একটু পর আবার চেষ্টা করুন অথবা মাইক/MP3 ব্যবহার করুন।',
+        quota: buildQuotaStatus(),
       });
     }
   });

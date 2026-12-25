@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   ArrowLeft,
   ArrowRight,
+  Bookmark,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -20,9 +21,11 @@ import {
   Share2,
   Smartphone,
   Sparkles,
+  Square,
   Trash2,
   Upload,
   Volume2,
+  Wand2,
   X,
 } from 'lucide-react';
 import {
@@ -40,7 +43,10 @@ import {
   SceneId,
   SpeakerId,
   ThemeId,
+  TtsQuotaStatus,
+  VoiceEngineMode,
   VoicePace,
+  VoiceTonePreset,
 } from './types';
 import { CHARACTER_MAP, CHARACTERS, SAMPLE_STORY, THEME_MAP, THEMES } from './data/themes';
 import {
@@ -50,6 +56,7 @@ import {
   formatBnTime,
   makeLineOverrideKey,
   MAX_VIDEO_DURATION_SEC,
+  normalizePureBengali,
   parseScriptLine,
   splitStoryIntoLines,
   toBnDigits,
@@ -64,9 +71,12 @@ import {
   AI_VOICE_PRESETS,
   AiVoicePresetId,
   analyzeStoryWithAI,
+  auditionVoiceSample,
   detectEmotionLocal,
   EMOTION_LABELS_BN,
+  enhanceAudioBlobToStudioWav,
   generateStoryAiVoice,
+  polishBengaliScript,
   SPEAKER_LABELS_BN,
   speakBengaliBrowser,
   stopBrowserSpeech,
@@ -75,6 +85,18 @@ import {
 import { StudioPreview } from './components/StudioPreview';
 import { CharacterThumbnail } from './components/CharacterThumbnail';
 import { MicRecorder } from './components/MicRecorder';
+import {
+  clearVoiceMemory,
+  findMatchingSavedVoice,
+  getAskReuseVoicePref,
+  getSavedVoiceProfile,
+  listSavedVoices,
+  SavedVoiceEntry,
+  SavedVoiceProfile,
+  saveStoryVoiceEntry,
+  saveVoiceProfile,
+  setAskReuseVoicePref,
+} from './utils/voiceMemory';
 
 const STORAGE_KEY = 'golpo_video_draft_v2';
 
@@ -96,8 +118,13 @@ const DEFAULT_POST_SETTINGS: PostSettings = {
   bgmMood: 'auto',
   bgmVolume: 0.28,
   sfxEnabled: true,
+  sfxVolume: 0.55,
+  voiceTonePreset: 'natural',
+  voiceBassBoost: 0,
+  voiceClarityBoost: 0,
   subtitleStyle: 'viral_pop',
   explainerMode: false,
+  motionGraphics: true,
   showQuiz: false,
   quiz: {
     question: '',
@@ -169,6 +196,8 @@ const CO_ROLE_LABELS_BN: Record<CoCharacterRole, string> = {
 
 const VOICE_ASCII_SLUGS: Record<AiVoicePresetId, string> = {
   auto: 'auto',
+  bd_nabanita: 'nabanita-bd',
+  bd_pradeep: 'pradeep-bd',
   Kore: 'sumaiya',
   Puck: 'arif',
   Charon: 'dadu',
@@ -288,6 +317,7 @@ interface SavedDraft {
   sceneOverrides?: Record<string, SceneId>;
   characterOverrides?: Record<string, CharacterId>;
   postSettings?: Partial<PostSettings>;
+  voiceEngineMode?: VoiceEngineMode;
 }
 
 function loadSavedDraft(): SavedDraft {
@@ -305,7 +335,9 @@ export default function App() {
   const initialDraft = useMemo(() => loadSavedDraft(), []);
 
   const [storyText, setStoryText] = useState<string>(
-    typeof initialDraft.storyText === 'string' ? initialDraft.storyText : SAMPLE_STORY
+    typeof initialDraft.storyText === 'string'
+      ? normalizePureBengali(initialDraft.storyText)
+      : SAMPLE_STORY
   );
   const [aspectRatio, setAspectRatio] = useState<AspectRatio>(
     initialDraft.aspectRatio === '9:16' ? '9:16' : '16:9'
@@ -351,6 +383,12 @@ export default function App() {
   // Server-side Bengali AI Voice & Smart Story Director state
   const [aiVoiceId, setAiVoiceId] = useState<AiVoicePresetId>('auto');
   const [voicePace, setVoicePace] = useState<VoicePace>('normal');
+  const [voiceEngineMode, setVoiceEngineMode] = useState<VoiceEngineMode>(
+    initialDraft.voiceEngineMode === 'gemini_only' || initialDraft.voiceEngineMode === 'free_only'
+      ? initialDraft.voiceEngineMode
+      : 'auto'
+  );
+  const [showMoreVoices, setShowMoreVoices] = useState<boolean>(false);
   const storyTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const [aiDirections, setAiDirections] = useState<AiDirectionMap>({});
   const [aiDirectionsSnapshot, setAiDirectionsSnapshot] = useState<string | null>(null);
@@ -376,7 +414,23 @@ export default function App() {
 
   // Free unlimited in-browser Bengali speech preview state
   const [isBrowserSpeaking, setIsBrowserSpeaking] = useState<boolean>(false);
+  const [isAuditioning, setIsAuditioning] = useState<boolean>(false);
+  const auditionAbortRef = useRef<AbortController | null>(null);
+  const auditionAudioRef = useRef<HTMLAudioElement | null>(null);
+  const [polishNotice, setPolishNotice] = useState<string | null>(null);
+  const polishTimerRef = useRef<number | null>(null);
+  const [autoEnhanceUpload, setAutoEnhanceUpload] = useState<boolean>(true);
+  const [isEnhancingAudio, setIsEnhancingAudio] = useState<boolean>(false);
   const [voiceProviderLabel, setVoiceProviderLabel] = useState<string | null>(null);
+  const [savedVoiceProfile, setSavedVoiceProfile] = useState<SavedVoiceProfile | null>(() =>
+    getSavedVoiceProfile()
+  );
+  const [savedVoicesCount, setSavedVoicesCount] = useState<number>(0);
+  const [askReuseVoice, setAskReuseVoice] = useState<boolean>(() => getAskReuseVoicePref());
+  const [voiceReusePrompt, setVoiceReusePrompt] = useState<{
+    exactMatch: SavedVoiceEntry | null;
+    savedProfile: SavedVoiceProfile | null;
+  } | null>(null);
   const [downloadingVoiceId, setDownloadingVoiceId] = useState<AiVoicePresetId | 'all' | null>(null);
   const [quickDlVoiceId, setQuickDlVoiceId] = useState<AiVoicePresetId>('Kore');
 
@@ -393,11 +447,13 @@ export default function App() {
   const [showAllCues, setShowAllCues] = useState<boolean>(false);
   const [aiDirectionSource, setAiDirectionSource] = useState<'ai' | 'local' | null>(null);
   const [apiAvailable, setApiAvailable] = useState<boolean | null>(null);
+  const [quotaStatus, setQuotaStatus] = useState<TtsQuotaStatus | null>(null);
+  const [quotaTick, setQuotaTick] = useState<number>(0);
 
-  // Quietly detect if backend server routes (/api/tts, /api/analyze-story) are present
-  useEffect(() => {
+  const checkApiHealth = useCallback(() => {
     const ctrl = new AbortController();
-    const timer = window.setTimeout(() => ctrl.abort(), 3500);
+    const timer = window.setTimeout(() => ctrl.abort(), 8000);
+    setApiAvailable(null);
     fetch('/api/health', { signal: ctrl.signal })
       .then(async (res) => {
         const ct = res.headers.get('content-type') || '';
@@ -405,8 +461,9 @@ export default function App() {
           setApiAvailable(false);
           return;
         }
-        const data = (await res.json()) as { ok?: boolean };
+        const data = (await res.json()) as { ok?: boolean; quota?: TtsQuotaStatus };
         setApiAvailable(Boolean(data?.ok));
+        if (data?.quota) setQuotaStatus(data.quota);
       })
       .catch(() => {
         setApiAvailable(false);
@@ -419,6 +476,29 @@ export default function App() {
       ctrl.abort();
     };
   }, []);
+
+  // Live 30s tick so reset countdown stays accurate without extra network requests
+  useEffect(() => {
+    if (!quotaStatus?.nextResetAtMs) return;
+    const id = window.setInterval(() => setQuotaTick((t) => t + 1), 30000);
+    return () => window.clearInterval(id);
+  }, [quotaStatus?.nextResetAtMs]);
+
+  const formatCountdownBn = (targetMs: number | null | undefined, fallback: string) => {
+    void quotaTick;
+    if (!targetMs) return fallback;
+    const diff = targetMs - Date.now();
+    if (diff <= 0) return 'এখনই তৈরি করতে পারবেন';
+    const totalMin = Math.max(1, Math.ceil(diff / 60000));
+    const h = Math.floor(totalMin / 60);
+    const m = totalMin % 60;
+    if (h > 0 && m > 0) return `${toBnDigits(h)} ঘণ্টা ${toBnDigits(m)} মিনিট পর`;
+    if (h > 0) return `${toBnDigits(h)} ঘণ্টা পর`;
+    return `${toBnDigits(m)} মিনিট পর`;
+  };
+
+  // Quietly detect if backend server routes (/api/tts, /api/analyze-story) are present
+  useEffect(() => checkApiHealth(), [checkApiHealth]);
 
   // Export state
   const [selectedSegmentId, setSelectedSegmentId] = useState<string>('full');
@@ -436,6 +516,7 @@ export default function App() {
   const previewSectionRef = useRef<HTMLElement | null>(null);
   const exportResultRef = useRef<HTMLDivElement | null>(null);
   const savedDownloadCardRef = useRef<HTMLDivElement | null>(null);
+  const errorBannerRef = useRef<HTMLDivElement | null>(null);
   const audioUrlRef = useRef<string | null>(null);
   const exportUrlRef = useRef<string | null>(null);
   const savedDownloadUrlRef = useRef<string | null>(null);
@@ -443,6 +524,12 @@ export default function App() {
   audioUrlRef.current = audioUrl;
   exportUrlRef.current = exportResult?.url ?? null;
   savedDownloadUrlRef.current = savedDownload?.url ?? null;
+
+  useEffect(() => {
+    if (errorMsg) {
+      errorBannerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  }, [errorMsg]);
 
   const activeTheme = THEME_MAP[themeId];
   const activeCharacter = CHARACTER_MAP[characterId];
@@ -458,16 +545,34 @@ export default function App() {
         sceneOverrides,
         characterOverrides,
         postSettings,
+        voiceEngineMode,
       };
       window.localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
     } catch {
       // Ignore storage errors
     }
-  }, [storyText, aspectRatio, characterId, themeId, sceneOverrides, characterOverrides, postSettings]);
+  }, [
+    storyText,
+    aspectRatio,
+    characterId,
+    themeId,
+    sceneOverrides,
+    characterOverrides,
+    postSettings,
+    voiceEngineMode,
+  ]);
 
-  // Clean up blob URLs strictly on unmount
+  // Clean up blob URLs and audition playback strictly on unmount
   useEffect(() => {
     return () => {
+      auditionAbortRef.current?.abort();
+      if (auditionAudioRef.current) {
+        auditionAudioRef.current.pause();
+        auditionAudioRef.current = null;
+      }
+      if (polishTimerRef.current !== null) {
+        window.clearTimeout(polishTimerRef.current);
+      }
       if (audioUrlRef.current) URL.revokeObjectURL(audioUrlRef.current);
       if (exportUrlRef.current) URL.revokeObjectURL(exportUrlRef.current);
       if (savedDownloadUrlRef.current) URL.revokeObjectURL(savedDownloadUrlRef.current);
@@ -606,11 +711,34 @@ export default function App() {
     invalidateExport();
   };
 
-  // Editing story preserves stable text-keyed manual overrides!
+  // Leave live typing untouched so Bengali IME keyboards (Avro/Ridmik/Gboard) never glitch mid-conjunct!
   const handleStoryChange = (value: string) => {
     setStoryText(value);
     invalidateExport();
     setErrorMsg(null);
+  };
+
+  // On paste, fix broken/decomposed Bengali matras (PDF/Facebook/Word) while keeping ZWJ/ZWNJ & pure Bengali 100% intact
+  const handleStoryPaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const pasted = e.clipboardData.getData('text/plain');
+    if (!pasted) return;
+    const normalized = normalizePureBengali(pasted);
+    if (normalized === pasted) return;
+    e.preventDefault();
+    const el = e.currentTarget;
+    const start = el.selectionStart ?? storyText.length;
+    const end = el.selectionEnd ?? storyText.length;
+    const next = storyText.slice(0, start) + normalized + storyText.slice(end);
+    handleStoryChange(next);
+    window.requestAnimationFrame(() => {
+      try {
+        const caret = start + normalized.length;
+        el.selectionStart = caret;
+        el.selectionEnd = caret;
+      } catch {
+        // ignore selection errors
+      }
+    });
   };
 
   const handleLoadSample = () => {
@@ -629,8 +757,85 @@ export default function App() {
     setCharacterOverrides({});
     setAiDirections({});
     setAiDirectionsSnapshot(null);
+    setPolishNotice(null);
     invalidateExport();
     setErrorMsg(null);
+  };
+
+  const handlePolishStory = () => {
+    if (!storyText.trim()) return;
+    const cleaned = polishBengaliScript(storyText);
+    const changed = cleaned !== storyText;
+    handleStoryChange(cleaned);
+    setPolishNotice(
+      changed
+        ? 'ভাঙা কার-চিহ্ন, অতিরিক্ত ফাঁকা জায়গা ও ডবল যতিচিহ্ন পরিষ্কার করা হয়েছে'
+        : 'গল্পটি আগে থেকেই পিওর বাংলায় পরিষ্কার আছে'
+    );
+    if (polishTimerRef.current !== null) window.clearTimeout(polishTimerRef.current);
+    polishTimerRef.current = window.setTimeout(() => setPolishNotice(null), 3200);
+  };
+
+  const stopAuditionPlayback = useCallback(() => {
+    auditionAbortRef.current?.abort();
+    auditionAbortRef.current = null;
+    if (auditionAudioRef.current) {
+      auditionAudioRef.current.pause();
+      auditionAudioRef.current.currentTime = 0;
+      auditionAudioRef.current = null;
+    }
+    setIsAuditioning(false);
+  }, []);
+
+  const handleAuditionVoice = async () => {
+    if (isAuditioning) {
+      stopAuditionPlayback();
+      return;
+    }
+    stopBrowserSpeech();
+    setIsBrowserSpeaking(false);
+    setErrorMsg(null);
+    if (apiAvailable === false) {
+      setErrorMsg(
+        'এই লিংকে ব্যাকএন্ড সার্ভার চালু নেই, তাই কণ্ঠের নমুনা শোনা যাচ্ছে না। নিচের "ফ্রি শুনে দেখুন" ব্যবহার করুন।'
+      );
+      return;
+    }
+    const ctrl = new AbortController();
+    auditionAbortRef.current = ctrl;
+    setIsAuditioning(true);
+    try {
+      const { url } = await auditionVoiceSample(
+        aiVoiceId,
+        voicePace,
+        ctrl.signal,
+        voiceEngineMode
+      );
+      if (ctrl.signal.aborted) return;
+      const audio = new Audio(url);
+      auditionAudioRef.current = audio;
+      audio.onended = () => {
+        auditionAudioRef.current = null;
+        auditionAbortRef.current = null;
+        setIsAuditioning(false);
+      };
+      audio.onerror = () => {
+        auditionAudioRef.current = null;
+        auditionAbortRef.current = null;
+        setIsAuditioning(false);
+        setErrorMsg('কণ্ঠের নমুনা চালানো যায়নি। অনুগ্রহ করে আবার চেষ্টা করুন।');
+      };
+      await audio.play();
+    } catch (err) {
+      if (ctrl.signal.aborted) return;
+      setIsAuditioning(false);
+      auditionAbortRef.current = null;
+      const msg =
+        err instanceof Error ? err.message : 'কণ্ঠের নমুনা তৈরি করা যায়নি। আবার চেষ্টা করুন।';
+      if (msg !== 'ভয়েস তৈরি বাতিল করা হয়েছে।') {
+        setErrorMsg(msg);
+      }
+    }
   };
 
   const loadAudioBlob = async (
@@ -663,10 +868,68 @@ export default function App() {
     }
   };
 
+  const loadExternalVoiceBlob = async (
+    blob: Blob,
+    displayName: string,
+    shouldEnhance: boolean
+  ) => {
+    setErrorMsg(null);
+    if (shouldEnhance) {
+      setIsEnhancingAudio(true);
+      try {
+        const enhanced = await enhanceAudioBlobToStudioWav(blob, {
+          tonePreset: postSettings.voiceTonePreset ?? 'natural',
+          bassBoost: postSettings.voiceBassBoost ?? 0,
+          clarityBoost: postSettings.voiceClarityBoost ?? 0,
+        });
+        const cleanName = displayName.replace(/\.[^.]+$/, '') + ' (স্টুডিও).wav';
+        setVoiceProviderLabel('স্টুডিও ক্লিয়ারিটি চালু');
+        await loadAudioBlob(enhanced, cleanName);
+      } catch {
+        // Fallback gracefully to original audio if browser cannot re-encode
+        await loadAudioBlob(blob, displayName);
+      } finally {
+        setIsEnhancingAudio(false);
+      }
+      return;
+    }
+    setVoiceProviderLabel(null);
+    await loadAudioBlob(blob, displayName);
+  };
+
+  const handleEnhanceLoadedAudio = async () => {
+    if (!audioBlob || isEnhancingAudio || isAnalyzingAudio) return;
+    setErrorMsg(null);
+    setIsEnhancingAudio(true);
+    try {
+      const enhanced = await enhanceAudioBlobToStudioWav(audioBlob, {
+        tonePreset: postSettings.voiceTonePreset ?? 'natural',
+        bassBoost: postSettings.voiceBassBoost ?? 0,
+        clarityBoost: postSettings.voiceClarityBoost ?? 0,
+      });
+      const baseName = (audioFileName || 'voice').replace(/\s*\(স্টুডিও\)\.wav$/i, '').replace(/\.[^.]+$/, '');
+      setVoiceProviderLabel('স্টুডিও ক্লিয়ারিটি চালু');
+      await loadAudioBlob(
+        enhanced,
+        `${baseName} (স্টুডিও).wav`,
+        undefined,
+        audioStorySnapshot ?? storyText.trim()
+      );
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : 'অডিও পরিষ্কার করা যায়নি। অনুগ্রহ করে আবার চেষ্টা করুন।'
+      );
+    } finally {
+      setIsEnhancingAudio(false);
+    }
+  };
+
   const handleAudioUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    await loadAudioBlob(file, file.name);
+    await loadExternalVoiceBlob(file, file.name, autoEnhanceUpload);
     if (fileInputRef.current) fileInputRef.current.value = '';
   };
 
@@ -736,11 +999,29 @@ export default function App() {
     }
   };
 
-  const handleGenerateAiVoice = async () => {
+  useEffect(() => {
+    let active = true;
+    listSavedVoices().then((rows) => {
+      if (active) setSavedVoicesCount(rows.length);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const executeGenerateAiVoice = async (override?: {
+    voiceId?: AiVoicePresetId;
+    voicePace?: VoicePace;
+    engineMode?: VoiceEngineMode;
+  }) => {
     if (splitLines.length === 0) {
       setErrorMsg('অটো ভয়েস তৈরি করার আগে অনুগ্রহ করে একটি বাংলা গল্প লিখুন।');
       return;
     }
+    const targetVoiceId = override?.voiceId ?? aiVoiceId;
+    const targetPace = override?.voicePace ?? voicePace;
+    const targetEngineMode = override?.engineMode ?? voiceEngineMode;
+    const targetPreset = AI_VOICE_PRESETS.find((p) => p.id === targetVoiceId) ?? AI_VOICE_PRESETS[0];
     const snapshot = storyText.trim();
     setErrorMsg(null);
     setIsGeneratingVoice(true);
@@ -797,22 +1078,60 @@ export default function App() {
       });
 
       setVoiceStatusLabel('');
+      const studioOptions = {
+        tonePreset: postSettings.voiceTonePreset ?? 'natural',
+        bassBoost: postSettings.voiceBassBoost ?? 0,
+        clarityBoost: postSettings.voiceClarityBoost ?? 0,
+      };
       const { blob, voiceLabel, chunkAnchors, voiceProvider } = await generateStoryAiVoice({
         lines: splitLines,
         lineMeta,
-        voiceId: aiVoiceId,
-        voicePace,
+        voiceId: targetVoiceId,
+        voicePace: targetPace,
+        engineMode: targetEngineMode,
+        studioOptions,
         signal: controller.signal,
         onProgress: (done, total) => setVoiceProgress({ done, total }),
+        onQuotaUpdate: (q) => setQuotaStatus(q),
       });
       setVoiceProviderLabel(
         voiceProvider === 'gemini'
           ? 'Gemini AI আবেগঘন কণ্ঠ'
           : voiceProvider === 'neural_free'
-          ? 'ফ্রি Neural বাংলা কণ্ঠ (সীমাহীন ব্যাকআপ)'
+          ? targetEngineMode === 'free_only'
+            ? 'ফ্রি সার্ভার Neural বাংলা কণ্ঠ (ক্রেডিট বাঁচানো)'
+            : 'ফ্রি Neural বাংলা কণ্ঠ (অটো ব্যাকআপ)'
           : 'ফ্রি বাংলা ব্যাকআপ কণ্ঠ (সীমাহীন)'
       );
       await loadAudioBlob(blob, voiceLabel, chunkAnchors, snapshot);
+
+      // Permanently remember this voice profile & full story audio locally (100% free!)
+      const nextProfile: SavedVoiceProfile = {
+        voiceId: targetVoiceId,
+        voiceLabel: targetPreset.label,
+        voicePace: targetPace,
+        tonePreset: studioOptions.tonePreset,
+        bassBoost: studioOptions.bassBoost,
+        clarityBoost: studioOptions.clarityBoost,
+        provider: voiceProvider,
+        savedAt: Date.now(),
+      };
+      saveVoiceProfile(nextProfile);
+      setSavedVoiceProfile(nextProfile);
+      await saveStoryVoiceEntry({
+        storyText: snapshot,
+        voiceId: targetVoiceId,
+        voiceLabel: targetPreset.label,
+        voicePace: targetPace,
+        tonePreset: studioOptions.tonePreset,
+        bassBoost: studioOptions.bassBoost,
+        clarityBoost: studioOptions.clarityBoost,
+        voiceProvider,
+        chunkAnchors,
+        blob,
+      });
+      const updatedRows = await listSavedVoices();
+      setSavedVoicesCount(updatedRows.length);
     } catch (err) {
       const msg =
         err instanceof Error
@@ -826,6 +1145,70 @@ export default function App() {
       setVoiceStatusLabel('');
       voiceAbortRef.current = null;
     }
+  };
+
+  const handleGenerateAiVoice = async () => {
+    if (splitLines.length === 0) {
+      setErrorMsg('অটো ভয়েস তৈরি করার আগে অনুগ্রহ করে একটি বাংলা গল্প লিখুন।');
+      return;
+    }
+    if (askReuseVoice) {
+      const exactMatch = await findMatchingSavedVoice(storyText.trim());
+      const savedProfile = getSavedVoiceProfile();
+      const shouldOfferProfile =
+        Boolean(savedProfile) &&
+        (voiceEngineMode !== 'free_only' || savedProfile?.voiceId !== aiVoiceId);
+      if (exactMatch || shouldOfferProfile) {
+        setVoiceReusePrompt({ exactMatch, savedProfile });
+        return;
+      }
+    }
+    await executeGenerateAiVoice();
+  };
+
+  const handleUseSavedExactVoice = async () => {
+    const exact = voiceReusePrompt?.exactMatch;
+    setVoiceReusePrompt(null);
+    if (!exact) return;
+    setVoiceProviderLabel(`সংরক্ষিত ভয়েস (০ খরচ): ${exact.voiceLabel}`);
+    await loadAudioBlob(
+      exact.blob,
+      `সংরক্ষিত-${exact.voiceLabel}.wav`,
+      exact.chunkAnchors,
+      storyText.trim()
+    );
+  };
+
+  const handleUseSavedProfileFree = async () => {
+    const prof = voiceReusePrompt?.savedProfile;
+    setVoiceReusePrompt(null);
+    if (!prof) {
+      await executeGenerateAiVoice();
+      return;
+    }
+    setAiVoiceId(prof.voiceId);
+    setVoicePace(prof.voicePace);
+    await executeGenerateAiVoice({
+      voiceId: prof.voiceId,
+      voicePace: prof.voicePace,
+      engineMode: 'free_only',
+    });
+  };
+
+  const handleDeclineReuseGenerateNormal = async () => {
+    setVoiceReusePrompt(null);
+    await executeGenerateAiVoice();
+  };
+
+  const handleClearSavedVoices = async () => {
+    await clearVoiceMemory();
+    setSavedVoiceProfile(null);
+    setSavedVoicesCount(0);
+  };
+
+  const handleToggleAskReuse = (checked: boolean) => {
+    setAskReuseVoice(checked);
+    setAskReuseVoicePref(checked);
   };
 
   const handleCancelAiVoice = () => {
@@ -863,13 +1246,21 @@ export default function App() {
 
     try {
       const lineMeta = buildLocalLineMeta(aiDirections);
+      const studioOptions = {
+        tonePreset: postSettings.voiceTonePreset ?? 'natural',
+        bassBoost: postSettings.voiceBassBoost ?? 0,
+        clarityBoost: postSettings.voiceClarityBoost ?? 0,
+      };
       const { blob, voiceProvider } = await generateStoryAiVoice({
         lines: splitLines,
         lineMeta,
         voiceId: targetVoiceId,
         voicePace,
+        engineMode: voiceEngineMode,
+        studioOptions,
         signal: controller.signal,
         onProgress: (done, total) => setVoiceProgress({ done, total }),
+        onQuotaUpdate: (q) => setQuotaStatus(q),
       });
       const slug = VOICE_ASCII_SLUGS[targetVoiceId] ?? 'voice';
       const providerTag =
@@ -928,8 +1319,15 @@ export default function App() {
           lineMeta,
           voiceId: preset.id,
           voicePace,
+          engineMode: voiceEngineMode,
+          studioOptions: {
+            tonePreset: postSettings.voiceTonePreset ?? 'natural',
+            bassBoost: postSettings.voiceBassBoost ?? 0,
+            clarityBoost: postSettings.voiceClarityBoost ?? 0,
+          },
           signal: controller.signal,
           onProgress: () => {},
+          onQuotaUpdate: (q) => setQuotaStatus(q),
         });
         const idxLabel = String(i + 1).padStart(2, '0');
         const slug = VOICE_ASCII_SLUGS[preset.id] ?? `voice-${idxLabel}`;
@@ -1338,6 +1736,7 @@ export default function App() {
         {/* Clean Error Banner */}
         {errorMsg && (
           <div
+            ref={errorBannerRef}
             role="alert"
             className="mb-5 flex items-start justify-between gap-3 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800"
           >
@@ -1552,6 +1951,17 @@ export default function App() {
                     {storyText && (
                       <button
                         type="button"
+                        onClick={handlePolishStory}
+                        title="মূল বাংলা শব্দ ও যুক্তাক্ষর অক্ষুণ্ণ রেখে অতিরিক্ত ফাঁকা জায়গা, ভাঙা কার-চিহ্ন ও ডবল যতিচিহ্ন ঠিক করুন"
+                        className="flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-slate-700 transition-colors hover:border-slate-400 hover:text-slate-900 whitespace-nowrap"
+                      >
+                        <Wand2 className="h-3.5 w-3.5" />
+                        <span>গল্প পরিষ্কার</span>
+                      </button>
+                    )}
+                    {storyText && (
+                      <button
+                        type="button"
                         onClick={handleClearStory}
                         className="flex items-center gap-1 text-slate-400 transition-colors hover:text-rose-600 whitespace-nowrap"
                       >
@@ -1561,13 +1971,22 @@ export default function App() {
                     )}
                   </div>
                 </div>
+                {polishNotice && (
+                  <p className="flex items-center gap-1.5 text-xs font-medium text-emerald-700">
+                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                    <span>{polishNotice}</span>
+                  </p>
+                )}
 
                 <div className="flex flex-col gap-2">
                   <textarea
                     id="story-script-textarea"
                     ref={storyTextareaRef}
+                    lang="bn"
+                    spellCheck={false}
                     value={storyText}
                     onChange={(e) => handleStoryChange(e.target.value)}
+                    onPaste={handleStoryPaste}
                     rows={8}
                     placeholder="আপনার বাংলা গল্প লিখুন বা পেস্ট করুন। উদাহরণ: রাফি (কান্নাভেজা কণ্ঠে): আমি আর পারছি না..."
                     className="w-full resize-y rounded-xl border border-slate-200 bg-slate-50/60 p-4 text-[15px] leading-relaxed text-slate-900 placeholder:text-slate-400 focus:border-slate-400 focus:bg-white focus:outline-none"
@@ -1595,14 +2014,25 @@ export default function App() {
                     <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3">
                       <div className="flex flex-wrap gap-1.5">
                         {[
-                          '(হেসে)',
+                          '(দীর্ঘশ্বাস)',
+                          '(যন্ত্রণায়)',
                           '(কান্নাভেজা কণ্ঠে)',
-                          '(ফিসফিস করে)',
+                          '(ভয়ে)',
+                          '(অস্বস্তিতে)',
+                          '(অশান্তিতে)',
                           '(রাগান্বিত হয়ে)',
+                          '(ফিসফিস করে)',
+                          '(হেসে)',
                           '(অবাক হয়ে)',
                           '(আক্ষেপ করে)',
+                          '(স্বস্তিতে)',
+                          '(মিনতি করে)',
+                          '(কৃতজ্ঞতায়)',
+                          '(বৃষ্টির আবহে)',
+                          '(রোদের উষ্ণতায়)',
+                          '(শান্ত ছায়ায়)',
+                          '(ঝড়ের উত্তেজনায়)',
                           '[ধীরে ও স্পষ্ট]',
-                          '[ব্যাখ্যা করে]',
                           '[বিরতি]',
                         ].map((chip) => (
                           <button
@@ -1907,7 +2337,7 @@ export default function App() {
                         <button
                           type="button"
                           onClick={handleDownloadVoiceWithBgm}
-                          disabled={isRenderingBgm}
+                          disabled={isRenderingBgm || isEnhancingAudio}
                           className="flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-50"
                         >
                           {isRenderingBgm ? (
@@ -1916,6 +2346,22 @@ export default function App() {
                             <Music className="h-3.5 w-3.5" />
                           )}
                           <span>ভয়েস + মিউজিক</span>
+                        </button>
+                      )}
+                      {audioBlob && (
+                        <button
+                          type="button"
+                          onClick={handleEnhanceLoadedAudio}
+                          disabled={isEnhancingAudio || isAnalyzingAudio}
+                          title="নয়েজ কমিয়ে বাংলা উচ্চারণ ও ভলিউম স্টুডিও লেভেলে স্পষ্ট করুন"
+                          className="flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-50"
+                        >
+                          {isEnhancingAudio ? (
+                            <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <Wand2 className="h-3.5 w-3.5" />
+                          )}
+                          <span>{isEnhancingAudio ? 'পরিষ্কার হচ্ছে...' : 'স্টুডিও ক্লিয়ারিটি'}</span>
                         </button>
                       )}
                     </div>
@@ -1965,10 +2411,306 @@ export default function App() {
                 {/* Source: AI / Unlimited Free Neural Bengali */}
                 {voiceSourceTab === 'ai' && (
                   <div className="flex flex-col gap-4">
+                    {/* Voice Engine Mode Selector */}
+                    <div className="flex flex-col gap-2 rounded-lg border border-slate-200 bg-slate-50/70 p-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-slate-800">
+                          ভয়েস ইঞ্জিন নির্বাচন
+                        </span>
+                        <div className="flex flex-wrap items-center gap-0.5 rounded-lg border border-slate-200 bg-white p-0.5">
+                          {(
+                            [
+                              { id: 'auto', label: 'অটো (AI→ফ্রি)' },
+                              { id: 'gemini_only', label: 'শুধু AI' },
+                              { id: 'free_only', label: 'শুধু ফ্রি সার্ভার' },
+                            ] as Array<{ id: VoiceEngineMode; label: string }>
+                          ).map((mode) => {
+                            const active = voiceEngineMode === mode.id;
+                            return (
+                              <button
+                                key={mode.id}
+                                type="button"
+                                disabled={isGeneratingVoice || isAnalyzingStory || isExporting}
+                                onClick={() => setVoiceEngineMode(mode.id)}
+                                className={`min-h-[28px] rounded-md px-2.5 text-[11px] font-semibold transition-colors whitespace-nowrap disabled:opacity-45 ${
+                                  active
+                                    ? 'bg-slate-900 text-white'
+                                    : 'text-slate-600 hover:text-slate-900'
+                                }`}
+                              >
+                                {mode.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                      <p className="text-[11px] leading-relaxed text-slate-600">
+                        {voiceEngineMode === 'auto'
+                          ? 'ক্রেডিট থাকা পর্যন্ত Gemini AI চলবে; শেষ হলে সাথে সাথে ফ্রি সার্ভার বাংলা কণ্ঠে অটো চলে যাবে।'
+                          : voiceEngineMode === 'gemini_only'
+                          ? 'শুধু Gemini AI কণ্ঠ ব্যবহার হবে (ক্রেডিট শেষ হলে ফ্রি সার্ভারে যাবে না, বার্তা দেখাবে)।'
+                          : '১০০% ফ্রি ও সীমাহীন সার্ভার Neural বাংলা কণ্ঠ চলবে — Gemini ক্রেডিট একদম খরচ হবে না।'}
+                      </p>
+
+                      {quotaStatus && (
+                        <div className="flex flex-col gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 py-2">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="text-[11px] font-semibold text-slate-800">
+                              আজকের AI রিকোয়েস্ট বাকি:{' '}
+                              <span
+                                className={
+                                  quotaStatus.totalRemaining > 5
+                                    ? 'text-emerald-700'
+                                    : quotaStatus.totalRemaining > 0
+                                    ? 'text-amber-700'
+                                    : 'text-rose-700'
+                                }
+                              >
+                                {toBnDigits(quotaStatus.totalRemaining)} /{' '}
+                                {toBnDigits(quotaStatus.totalLimit)}টি
+                              </span>
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => checkApiHealth()}
+                              className="flex items-center gap-1 rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+                              title="লাইভ লিমিট আবার যাচাই করুন"
+                            >
+                              <RefreshCw className="h-3 w-3 shrink-0" />
+                              <span>রিফ্রেশ</span>
+                            </button>
+                          </div>
+                          <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-100">
+                            <div
+                              className={`h-full transition-all ${
+                                quotaStatus.totalRemaining > 5
+                                  ? 'bg-emerald-600'
+                                  : quotaStatus.totalRemaining > 0
+                                  ? 'bg-amber-500'
+                                  : 'bg-rose-500'
+                              }`}
+                              style={{
+                                width: `${Math.max(
+                                  0,
+                                  Math.min(
+                                    100,
+                                    (quotaStatus.totalRemaining /
+                                      Math.max(1, quotaStatus.totalLimit)) *
+                                      100
+                                  )
+                                )}%`,
+                              }}
+                            />
+                          </div>
+                          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 text-[10.5px] text-slate-600">
+                            <span>
+                              আবেগঘন Flash: {toBnDigits(quotaStatus.flash.remaining)}/
+                              {toBnDigits(quotaStatus.flash.limit)}
+                              {!quotaStatus.flash.ready && quotaStatus.flash.blockedReason !== 'none'
+                                ? ` (${
+                                    quotaStatus.flash.blockedReason === 'no_key'
+                                      ? 'চালু নেই'
+                                      : formatCountdownBn(
+                                          quotaStatus.flash.resetAtMs,
+                                          quotaStatus.flash.resetInLabelBn
+                                        )
+                                  })`
+                                : ''}
+                            </span>
+                            <span>
+                              দ্রুত Lite: {toBnDigits(quotaStatus.lite.remaining)}/
+                              {toBnDigits(quotaStatus.lite.limit)}
+                              {!quotaStatus.lite.ready && quotaStatus.lite.blockedReason !== 'none'
+                                ? ` (${
+                                    quotaStatus.lite.blockedReason === 'no_key'
+                                      ? 'চালু নেই'
+                                      : formatCountdownBn(
+                                          quotaStatus.lite.resetAtMs,
+                                          quotaStatus.lite.resetInLabelBn
+                                        )
+                                  })`
+                                : ''}
+                            </span>
+                          </div>
+                          <div className="flex flex-wrap items-center justify-between gap-x-2 border-t border-slate-100 pt-1 text-[10.5px]">
+                            <span className="font-medium text-slate-700">
+                              পরবর্তী রিসেট / সময়:{' '}
+                              {quotaStatus.nextResetAtMs
+                                ? formatCountdownBn(
+                                    quotaStatus.nextResetAtMs,
+                                    quotaStatus.nextResetInLabelBn
+                                  )
+                                : quotaStatus.nextResetInLabelBn}
+                            </span>
+                            <span className="font-semibold text-emerald-700">
+                              ফ্রি সার্ভার কণ্ঠ: সীমাহীন
+                            </span>
+                          </div>
+                        </div>
+                      )}
+
+                      {quotaStatus && (
+                        <div className="flex flex-col gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 py-2">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="text-[11px] font-semibold text-slate-800">
+                              আজকের AI রিকোয়েস্ট বাকি:{' '}
+                              <span
+                                className={
+                                  quotaStatus.totalRemaining > 5
+                                    ? 'text-emerald-700'
+                                    : quotaStatus.totalRemaining > 0
+                                    ? 'text-amber-700'
+                                    : 'text-rose-700'
+                                }
+                              >
+                                {toBnDigits(quotaStatus.totalRemaining)} /{' '}
+                                {toBnDigits(quotaStatus.totalLimit)}টি
+                              </span>
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => checkApiHealth()}
+                              className="flex items-center gap-1 rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+                              title="লাইভ লিমিট আবার যাচাই করুন"
+                            >
+                              <RefreshCw className="h-3 w-3 shrink-0" />
+                              <span>রিফ্রেশ</span>
+                            </button>
+                          </div>
+                          <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-100">
+                            <div
+                              className={`h-full transition-all ${
+                                quotaStatus.totalRemaining > 5
+                                  ? 'bg-emerald-600'
+                                  : quotaStatus.totalRemaining > 0
+                                  ? 'bg-amber-500'
+                                  : 'bg-rose-500'
+                              }`}
+                              style={{
+                                width: `${Math.max(
+                                  0,
+                                  Math.min(
+                                    100,
+                                    (quotaStatus.totalRemaining /
+                                      Math.max(1, quotaStatus.totalLimit)) *
+                                      100
+                                  )
+                                )}%`,
+                              }}
+                            />
+                          </div>
+                          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 text-[10.5px] text-slate-600">
+                            <span>
+                              আবেগঘন Flash: {toBnDigits(quotaStatus.flash.remaining)}/
+                              {toBnDigits(quotaStatus.flash.limit)}
+                              {!quotaStatus.flash.ready && quotaStatus.flash.blockedReason !== 'none'
+                                ? ` (${
+                                    quotaStatus.flash.blockedReason === 'no_key'
+                                      ? 'চালু নেই'
+                                      : formatCountdownBn(
+                                          quotaStatus.flash.resetAtMs,
+                                          quotaStatus.flash.resetInLabelBn
+                                        )
+                                  })`
+                                : ''}
+                            </span>
+                            <span>
+                              দ্রুত Lite: {toBnDigits(quotaStatus.lite.remaining)}/
+                              {toBnDigits(quotaStatus.lite.limit)}
+                              {!quotaStatus.lite.ready && quotaStatus.lite.blockedReason !== 'none'
+                                ? ` (${
+                                    quotaStatus.lite.blockedReason === 'no_key'
+                                      ? 'চালু নেই'
+                                      : formatCountdownBn(
+                                          quotaStatus.lite.resetAtMs,
+                                          quotaStatus.lite.resetInLabelBn
+                                        )
+                                  })`
+                                : ''}
+                            </span>
+                          </div>
+                          <div className="flex flex-wrap items-center justify-between gap-x-2 border-t border-slate-100 pt-1 text-[10.5px]">
+                            <span className="font-medium text-slate-700">
+                              পরবর্তী রিসেট / সময়:{' '}
+                              {quotaStatus.nextResetAtMs
+                                ? formatCountdownBn(
+                                    quotaStatus.nextResetAtMs,
+                                    quotaStatus.nextResetInLabelBn
+                                  )
+                                : quotaStatus.nextResetInLabelBn}
+                            </span>
+                            <span className="font-semibold text-emerald-700">
+                              ফ্রি সার্ভার কণ্ঠ: সীমাহীন
+                            </span>
+                          </div>
+                        </div>
+                      )}
+                      {savedVoiceProfile && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 pt-2">
+                          <div className="flex min-w-0 items-center gap-1.5 text-[11px] text-slate-700">
+                            <Bookmark className="h-3.5 w-3.5 shrink-0 text-emerald-700" />
+                            <span className="truncate font-semibold">
+                              সংরক্ষিত কণ্ঠ: {savedVoiceProfile.voiceLabel}
+                            </span>
+                            {savedVoicesCount > 0 && (
+                              <span className="shrink-0 text-slate-500">
+                                ({toBnDigits(savedVoicesCount)}টি গল্প সেভ)
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <label className="flex cursor-pointer items-center gap-1 text-[11px] text-slate-600">
+                              <input
+                                type="checkbox"
+                                checked={askReuseVoice}
+                                onChange={(e) => handleToggleAskReuse(e.target.checked)}
+                                className="h-3.5 w-3.5 accent-slate-900"
+                              />
+                              <span>অনুমতি চাইবে</span>
+                            </label>
+                            <button
+                              type="button"
+                              onClick={handleClearSavedVoices}
+                              className="flex min-h-[24px] items-center gap-1 rounded border border-slate-200 bg-white px-2 text-[11px] font-medium text-slate-600 hover:border-rose-300 hover:text-rose-700"
+                              title="সংরক্ষিত কণ্ঠ ও অডিও মুছে ফেলুন"
+                            >
+                              <Trash2 className="h-3 w-3 shrink-0" />
+                              <span>মুছুন</span>
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="text-xs font-semibold text-slate-700">
-                        {toBnDigits(AI_VOICE_PRESETS.length)}টি বাংলা কণ্ঠ
-                      </span>
+                      <div className="flex items-center gap-2">
+                        <span className="text-xs font-semibold text-slate-700">
+                          কণ্ঠ ও গতি
+                        </span>
+                        <button
+                          type="button"
+                          disabled={isGeneratingVoice || isAnalyzingStory || isExporting}
+                          onClick={handleAuditionVoice}
+                          title="নির্বাচিত ইঞ্জিন অনুযায়ী এই ভয়েসের ১ লাইন নমুনা শুনুন"
+                          className={`flex min-h-[28px] items-center gap-1.5 rounded-md border px-2.5 text-xs font-semibold transition-colors disabled:opacity-45 whitespace-nowrap ${
+                            isAuditioning
+                              ? 'border-rose-300 bg-rose-50 text-rose-800 hover:bg-rose-100'
+                              : 'border-slate-200 bg-white text-slate-700 hover:border-slate-400 hover:text-slate-900'
+                          }`}
+                        >
+                          {isAuditioning ? (
+                            <>
+                              <Square className="h-3 w-3 shrink-0 fill-current" />
+                              <span>থামান</span>
+                            </>
+                          ) : (
+                            <>
+                              <Play className="h-3 w-3 shrink-0 fill-current" />
+                              <span>নমুনা শুনুন</span>
+                            </>
+                          )}
+                        </button>
+                      </div>
                       <div className="flex items-center gap-0.5 rounded-lg border border-slate-200 bg-slate-50 p-0.5">
                         {VOICE_PACE_OPTIONS.map((opt) => {
                           const active = voicePace === opt.id;
@@ -1977,7 +2719,10 @@ export default function App() {
                               key={opt.id}
                               type="button"
                               disabled={isGeneratingVoice || isAnalyzingStory || isExporting}
-                              onClick={() => setVoicePace(opt.id)}
+                              onClick={() => {
+                                stopAuditionPlayback();
+                                setVoicePace(opt.id);
+                              }}
                               className={`min-h-[28px] rounded-md px-2.5 text-xs font-semibold transition-colors ${
                                 active
                                   ? 'bg-slate-900 text-white'
@@ -1991,16 +2736,29 @@ export default function App() {
                       </div>
                     </div>
 
-                    <div className="studio-scroll grid max-h-[280px] grid-cols-1 gap-1.5 overflow-y-auto pr-1 sm:grid-cols-2">
-                      {AI_VOICE_PRESETS.map((preset) => {
+                    {(() => {
+                      const autoPreset = AI_VOICE_PRESETS.find((p) => p.id === 'auto');
+                      const coreIds: AiVoicePresetId[] = ['bd_nabanita', 'bd_pradeep', 'Puck'];
+                      const corePresets = coreIds
+                        .map((id) => AI_VOICE_PRESETS.find((p) => p.id === id))
+                        .filter((p): p is NonNullable<typeof p> => Boolean(p));
+                      const extraPresets = AI_VOICE_PRESETS.filter(
+                        (p) => p.id !== 'auto' && !coreIds.includes(p.id)
+                      );
+                      const extraSelected = extraPresets.some((p) => p.id === aiVoiceId);
+
+                      const renderPresetCard = (
+                        preset: (typeof AI_VOICE_PRESETS)[number],
+                        fullWidth = false,
+                        badge?: string
+                      ) => {
                         const selected = preset.id === aiVoiceId;
-                        const spanFull = Boolean(preset.isAutoCast);
                         const isThisDl = downloadingVoiceId === preset.id;
                         return (
                           <div
                             key={preset.id}
-                            className={`flex min-h-[48px] items-center justify-between gap-2 rounded-lg border px-3 py-1.5 transition-colors ${
-                              spanFull ? 'sm:col-span-2' : ''
+                            className={`flex min-h-[50px] items-center justify-between gap-2 rounded-lg border px-3 py-1.5 transition-colors ${
+                              fullWidth ? 'sm:col-span-3' : ''
                             } ${
                               selected
                                 ? 'border-slate-900 bg-slate-50'
@@ -2010,12 +2768,22 @@ export default function App() {
                             <button
                               type="button"
                               disabled={isGeneratingVoice || isAnalyzingStory || isExporting}
-                              onClick={() => setAiVoiceId(preset.id)}
+                              onClick={() => {
+                                stopAuditionPlayback();
+                                setAiVoiceId(preset.id);
+                              }}
                               className="flex min-w-0 flex-1 flex-col items-start text-left disabled:opacity-50"
                             >
-                              <span className="truncate text-xs font-semibold text-slate-900">
-                                {preset.label}
-                              </span>
+                              <div className="flex max-w-full items-center gap-1.5">
+                                <span className="truncate text-xs font-semibold text-slate-900">
+                                  {preset.label}
+                                </span>
+                                {badge && (
+                                  <span className="shrink-0 rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-600">
+                                    {badge}
+                                  </span>
+                                )}
+                              </div>
                               <span className="truncate text-[11px] text-slate-500">
                                 {preset.desc}
                               </span>
@@ -2041,7 +2809,137 @@ export default function App() {
                             </button>
                           </div>
                         );
-                      })}
+                      };
+
+                      const coreBadges: Record<string, string> = {
+                        bd_nabanita: 'বাংলাদেশি নারী',
+                        bd_pradeep: 'বাংলাদেশি পুরুষ',
+                        Puck: 'স্বাভাবিক পুরুষ',
+                      };
+
+                      return (
+                        <div className="flex flex-col gap-2.5">
+                          {autoPreset &&
+                            renderPresetCard(
+                              autoPreset,
+                              false,
+                              '৩ কণ্ঠে নাটক'
+                            )}
+
+                          <div className="flex flex-col gap-1.5">
+                            <span className="text-[11px] font-semibold text-slate-600">
+                              সেরা ৩টি স্বাভাবিক মানুষের বাংলা কণ্ঠ
+                            </span>
+                            <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-3">
+                              {corePresets.map((preset) =>
+                                renderPresetCard(preset, false, coreBadges[preset.id])
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="rounded-lg border border-slate-200 bg-white">
+                            <button
+                              type="button"
+                              onClick={() => setShowMoreVoices((prev) => !prev)}
+                              className="flex min-h-[36px] w-full items-center justify-between gap-2 px-3 text-left text-xs font-medium text-slate-700 hover:bg-slate-50"
+                            >
+                              <span>
+                                আরো চরিত্রভিত্তিক স্টাইল ({toBnDigits(extraPresets.length)}টি)
+                                {extraSelected && !showMoreVoices
+                                  ? ` · নির্বাচিত: ${
+                                      extraPresets.find((p) => p.id === aiVoiceId)?.label ?? ''
+                                    }`
+                                  : ''}
+                              </span>
+                              <ChevronDown
+                                className={`h-4 w-4 shrink-0 text-slate-500 transition-transform ${
+                                  showMoreVoices ? 'rotate-180' : ''
+                                }`}
+                              />
+                            </button>
+                            {showMoreVoices && (
+                              <div className="studio-scroll grid max-h-[210px] grid-cols-1 gap-1.5 overflow-y-auto border-t border-slate-100 p-2 sm:grid-cols-2">
+                                {extraPresets.map((preset) => renderPresetCard(preset))}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })()}
+
+                    {/* Radio-Studio Sound Mixer */}
+                    <div className="flex flex-col gap-2.5 rounded-lg border border-slate-200 bg-slate-50/70 p-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-slate-800">
+                          রেডিও-স্টুডিও সাউন্ড
+                        </span>
+                        <div className="flex flex-wrap items-center gap-0.5 rounded-lg border border-slate-200 bg-white p-0.5">
+                          {(
+                            [
+                              { id: 'natural', label: 'সাধারণ' },
+                              { id: 'radio', label: 'গভীর রেডিও' },
+                              { id: 'cinema', label: 'সিনেমাটিক হল' },
+                            ] as Array<{ id: VoiceTonePreset; label: string }>
+                          ).map((tone) => {
+                            const active = (postSettings.voiceTonePreset ?? 'natural') === tone.id;
+                            return (
+                              <button
+                                key={tone.id}
+                                type="button"
+                                disabled={isGeneratingVoice || isExporting}
+                                onClick={() => updatePostSettings({ voiceTonePreset: tone.id })}
+                                className={`min-h-[26px] rounded-md px-2 text-[11px] font-semibold transition-colors whitespace-nowrap disabled:opacity-45 ${
+                                  active
+                                    ? 'bg-slate-900 text-white'
+                                    : 'text-slate-600 hover:text-slate-900'
+                                }`}
+                              >
+                                {tone.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                        <div className="flex items-center gap-2">
+                          <span className="w-20 shrink-0 text-[11px] font-medium text-slate-700">
+                            গভীরতা (Bass)
+                          </span>
+                          <input
+                            type="range"
+                            min={0}
+                            max={4}
+                            step={0.5}
+                            value={postSettings.voiceBassBoost ?? 0}
+                            onChange={(e) =>
+                              updatePostSettings({ voiceBassBoost: Number(e.target.value) })
+                            }
+                            className="h-1.5 flex-1 cursor-pointer accent-slate-900"
+                          />
+                          <span className="w-7 text-right text-[11px] tabular-nums text-slate-600">
+                            +{toBnDigits(postSettings.voiceBassBoost ?? 0)}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <span className="w-20 shrink-0 text-[11px] font-medium text-slate-700">
+                            স্পষ্টতা (Clarity)
+                          </span>
+                          <input
+                            type="range"
+                            min={0}
+                            max={4}
+                            step={0.5}
+                            value={postSettings.voiceClarityBoost ?? 0}
+                            onChange={(e) =>
+                              updatePostSettings({ voiceClarityBoost: Number(e.target.value) })
+                            }
+                            className="h-1.5 flex-1 cursor-pointer accent-slate-900"
+                          />
+                          <span className="w-7 text-right text-[11px] tabular-nums text-slate-600">
+                            +{toBnDigits(postSettings.voiceClarityBoost ?? 0)}
+                          </span>
+                        </div>
+                      </div>
                     </div>
 
                     {!isGeneratingVoice ? (
@@ -2061,7 +2959,7 @@ export default function App() {
                           <Sparkles className="h-4 w-4 shrink-0" />
                           <span>
                             {aiVoiceId === 'auto'
-                              ? 'ভয়েস তৈরি করুন (অটো চরিত্র)'
+                              ? 'ভয়েস তৈরি করুন (৩ কণ্ঠে অটো নাটক)'
                               : 'ভয়েস তৈরি করুন (ভিডিওতে যুক্ত হবে)'}
                           </span>
                         </button>
@@ -2166,43 +3064,79 @@ export default function App() {
                       </div>
                     )}
 
+                    {errorMsg && (
+                      <div
+                        role="alert"
+                        className="flex items-start gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs leading-relaxed text-rose-800"
+                      >
+                        <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-600" />
+                        <span>{errorMsg}</span>
+                      </div>
+                    )}
+
                     {apiAvailable === false ? (
-                      <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] leading-relaxed text-amber-900">
-                        এই লিংকে ব্যাকএন্ড সার্ভার চালু নেই (যেমন GitHub Pages), তাই অটো ভয়েস তৈরি হবে না। এখানে <strong>ফ্রি শুনে দেখুন</strong>, <strong>MP3 আপলোড</strong>, <strong>মাইক রেকর্ড</strong>, <strong>অফলাইন মিউজিক</strong> ও <strong>ভিডিও ডাউনলোড</strong> পুরোপুরি কাজ করবে। সার্ভার ভয়েসের জন্য পাবলিশ করা অ্যাপের লিংক ব্যবহার করুন।
-                      </p>
+                      <div className="flex flex-col gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2.5 text-[11px] leading-relaxed text-amber-900">
+                        <p>
+                          এই লিংকে ব্যাকএন্ড সার্ভার চালু নেই (যেমন GitHub Pages), তাই অটো ভয়েস তৈরি ও WAV ডাউনলোড হবে না। এখানে <strong>ফ্রি শুনে দেখুন</strong>, <strong>MP3 আপলোড</strong>, <strong>মাইক রেকর্ড</strong>, <strong>অফলাইন মিউজিক</strong> ও <strong>ভিডিও ডাউনলোড</strong> পুরোপুরি কাজ করবে। সার্ভার ভয়েসের জন্য পাবলিশ করা অ্যাপের লিংক ব্যবহার করুন।
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => checkApiHealth()}
+                          className="inline-flex w-fit items-center gap-1.5 rounded-md border border-amber-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-amber-900 transition-colors hover:bg-amber-100"
+                        >
+                          <RefreshCw className="h-3 w-3" />
+                          <span>সার্ভার পুনরায় যাচাই করুন</span>
+                        </button>
+                      </div>
                     ) : (
                       <p className="text-[11px] leading-relaxed text-slate-500">
-                        Gemini-এর দৈনিক সীমা শেষ হলে স্বয়ংক্রিয়ভাবে ফ্রি Neural বাংলা কণ্ঠ (সীমাহীন) দিয়ে অডিও ও ভিডিও তৈরি হবে।
+                        প্রথমে Gemini-এর দুটি ফ্রি মডেল (সীমা থাকা পর্যন্ত রিয়েল মানুষের মতো আবেগঘন কণ্ঠ) ব্যবহার হয়; সীমা শেষ হলে স্বয়ংক্রিয়ভাবে আপগ্রেডেড ৯৬kbps ফ্রি Neural বাংলা কণ্ঠ (আবেগ, বিরতি ও মৃদু দীর্ঘশ্বাসসহ) যুক্ত হবে।
                       </p>
                     )}
                   </div>
                 )}
 
-                {/* Source: Upload MP3 */}
+                {/* Source: Upload MP3 / External Free AI Voice Clone */}
                 {voiceSourceTab === 'upload' && (
-                  <label
-                    htmlFor="audio-upload-input"
-                    className="flex min-h-[148px] cursor-pointer flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-slate-300 bg-slate-50/70 px-4 py-6 text-center transition-colors hover:border-slate-400 hover:bg-slate-50"
-                  >
-                    {isAnalyzingAudio ? (
-                      <>
-                        <RefreshCw className="h-5 w-5 animate-spin text-slate-600" />
-                        <span className="text-sm font-semibold text-slate-700">
-                          অডিও বিশ্লেষণ করা হচ্ছে...
-                        </span>
-                      </>
-                    ) : (
-                      <>
-                        <Upload className="h-6 w-6 text-slate-500" />
-                        <span className="text-sm font-semibold text-slate-800">
-                          MP3, WAV বা M4A ফাইল নির্বাচন করুন
-                        </span>
-                        <span className="text-xs text-slate-500">
-                          সর্বোচ্চ ২০ মিনিট · দৃশ্য ও ঠোঁট নড়াচড়া নিজেই মিলে যাবে
-                        </span>
-                      </>
-                    )}
-                  </label>
+                  <div className="flex flex-col gap-3">
+                    <label
+                      htmlFor="audio-upload-input"
+                      className="flex min-h-[140px] cursor-pointer flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-slate-300 bg-slate-50/70 px-4 py-5 text-center transition-colors hover:border-slate-400 hover:bg-slate-50"
+                    >
+                      {isAnalyzingAudio || isEnhancingAudio ? (
+                        <>
+                          <RefreshCw className="h-5 w-5 animate-spin text-slate-600" />
+                          <span className="text-sm font-semibold text-slate-700">
+                            {isEnhancingAudio
+                              ? 'স্টুডিও ক্লিয়ারিটি দেওয়া হচ্ছে...'
+                              : 'অডিও বিশ্লেষণ করা হচ্ছে...'}
+                          </span>
+                        </>
+                      ) : (
+                        <>
+                          <Upload className="h-6 w-6 text-slate-500" />
+                          <span className="text-sm font-semibold text-slate-800">
+                            MP3, WAV বা M4A ফাইল নির্বাচন করুন
+                          </span>
+                          <span className="text-xs text-slate-500">
+                            সর্বোচ্চ ২০ মিনিট · দৃশ্য ও ঠোঁট নড়াচড়া নিজেই মিলে যাবে
+                          </span>
+                        </>
+                      )}
+                    </label>
+                    <label className="flex cursor-pointer items-center gap-2 px-1 text-xs font-medium text-slate-700">
+                      <input
+                        type="checkbox"
+                        checked={autoEnhanceUpload}
+                        onChange={(e) => setAutoEnhanceUpload(e.target.checked)}
+                        className="h-4 w-4 rounded border-slate-300 accent-slate-900"
+                      />
+                      <span>আপলোডের পর অটো স্টুডিও ক্লিয়ারিটি দিন (নয়েজ কমানো ও স্পষ্ট সাউন্ড)</span>
+                    </label>
+                    <p className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs leading-relaxed text-slate-600">
+                      নিজের রেকর্ডিং অথবা বাইরের ফ্রি AI / ভয়েস ক্লোন অডিও এখানে আপলোড করুন—সম্পূর্ণ অফলাইনে নয়েজ কমিয়ে স্টুডিও মানের ভয়েস তৈরি হবে এবং ব্যাকগ্রাউন্ড মিউজিক কথার সময় নিজেই নরম হয়ে যাবে।
+                    </p>
+                  </div>
                 )}
 
                 {/* Source: In-App Mic Recorder */}
@@ -2210,8 +3144,10 @@ export default function App() {
                   <MicRecorder
                     accentColor={activeTheme.uiPrimary}
                     scriptLines={splitLines}
-                    disabled={isAnalyzingAudio || isGeneratingVoice || isExporting}
-                    onRecorded={(blob, name) => loadAudioBlob(blob, name)}
+                    disabled={isAnalyzingAudio || isEnhancingAudio || isGeneratingVoice || isExporting}
+                    onRecorded={(blob, name, autoEnhance) =>
+                      loadExternalVoiceBlob(blob, name, autoEnhance)
+                    }
                     onError={(msg) => setErrorMsg(msg)}
                   />
                 )}
@@ -2445,16 +3381,55 @@ export default function App() {
                   </div>
 
                   {/* SFX & Subtitle Style */}
-                  <div className="grid grid-cols-1 gap-3 pt-1 sm:grid-cols-2">
-                    <label className="flex cursor-pointer items-center justify-between gap-2 text-xs font-medium text-slate-800">
-                      <span>বাস্তব সাউন্ড ইফেক্ট (SFX)</span>
-                      <input
-                        type="checkbox"
-                        checked={postSettings.sfxEnabled}
-                        onChange={(e) => updatePostSettings({ sfxEnabled: e.target.checked })}
-                        className="h-4 w-4 rounded accent-slate-900"
-                      />
-                    </label>
+                  <div className="flex flex-col gap-3 pt-1">
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <label className="flex cursor-pointer items-center justify-between gap-2 text-xs font-medium text-slate-800">
+                        <span>পরিবেশ ও সাউন্ড ইফেক্ট (SFX)</span>
+                        <input
+                          type="checkbox"
+                          checked={postSettings.sfxEnabled}
+                          onChange={(e) => updatePostSettings({ sfxEnabled: e.target.checked })}
+                          className="h-4 w-4 rounded accent-slate-900"
+                        />
+                      </label>
+
+                      <label className="flex cursor-pointer items-center justify-between gap-2 text-xs font-medium text-slate-800">
+                        <span>মোশন গ্রাফিক্স (স্প্রিং, গ্রেইন ও ভিনিয়েট)</span>
+                        <input
+                          type="checkbox"
+                          checked={postSettings.motionGraphics !== false}
+                          onChange={(e) => updatePostSettings({ motionGraphics: e.target.checked })}
+                          className="h-4 w-4 rounded accent-slate-900"
+                        />
+                      </label>
+                    </div>
+
+                    {postSettings.sfxEnabled && (
+                      <div className="flex flex-col gap-1 rounded-lg border border-slate-200 bg-slate-50/70 px-3 py-2">
+                        <div className="flex items-center gap-2">
+                          <span className="shrink-0 text-[11px] font-medium text-slate-700">
+                            পরিবেশ ও SFX ভলিউম
+                          </span>
+                          <input
+                            type="range"
+                            min={0}
+                            max={1}
+                            step={0.05}
+                            value={postSettings.sfxVolume ?? 0.55}
+                            onChange={(e) =>
+                              updatePostSettings({ sfxVolume: Number(e.target.value) })
+                            }
+                            className="h-1.5 flex-1 cursor-pointer accent-slate-900"
+                          />
+                          <span className="w-9 text-right text-[11px] tabular-nums text-slate-600">
+                            {toBnDigits(Math.round((postSettings.sfxVolume ?? 0.55) * 100))}%
+                          </span>
+                        </div>
+                        <p className="text-[10px] text-slate-500">
+                          বৃষ্টি, রাতের ঝিঁঝিঁ, সকালের পাখি ও দৃশ্য বদলের সফট হুশ (প্রিভিউ ও ভিডিও দুটোতেই)।
+                        </p>
+                      </div>
+                    )}
 
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-xs font-medium text-slate-800">সাবটাইটেল</span>
@@ -3097,6 +4072,115 @@ export default function App() {
       <footer className="border-t border-slate-200 bg-white py-5 text-center text-xs text-slate-500">
         <p>গল্প থেকে ভিডিও · বাংলা কার্টুন ভিডিও স্টুডিও</p>
       </footer>
+
+      {voiceReusePrompt && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-[1px]"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="voice-reuse-title"
+          onClick={() => setVoiceReusePrompt(null)}
+        >
+          <div
+            className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-5 shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="mb-3 flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-emerald-50 text-emerald-700">
+                  <Bookmark className="h-4 w-4" />
+                </span>
+                <h2 id="voice-reuse-title" className="text-sm font-bold text-slate-900">
+                  {voiceReusePrompt.exactMatch
+                    ? 'আগের সংরক্ষিত ভয়েস পাওয়া গেছে!'
+                    : 'আগের কণ্ঠ দিয়ে ফ্রিতে বানাবেন?'}
+                </h2>
+              </div>
+              <button
+                type="button"
+                aria-label="বন্ধ করুন"
+                onClick={() => setVoiceReusePrompt(null)}
+                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {voiceReusePrompt.exactMatch ? (
+              <p className="mb-4 text-xs leading-relaxed text-slate-600">
+                এই গল্পের জন্য আগে তৈরি করা{' '}
+                <strong className="text-slate-900">
+                  “{voiceReusePrompt.exactMatch.voiceLabel}”
+                </strong>{' '}
+                ভয়েসটি আপনার ব্রাউজারে বিনা খরচে সংরক্ষিত আছে। অনুমতি দিলে ০ খরচে সাথে সাথে সেটিই ব্যবহার হবে; না দিলে স্বাভাবিকভাবে নতুন করে তৈরি হবে।
+              </p>
+            ) : (
+              <p className="mb-4 text-xs leading-relaxed text-slate-600">
+                আপনার আগে ব্যবহার করা{' '}
+                <strong className="text-slate-900">
+                  “{voiceReusePrompt.savedProfile?.voiceLabel}”
+                </strong>{' '}
+                কণ্ঠস্বরটি মনে রাখা হয়েছে। অনুমতি দিলে ওই কণ্ঠেই সম্পূর্ণ ফ্রিতে (০ ক্রেডিট) তৈরি হবে; না দিলে এখনকার সেটিং অনুযায়ী স্বাভাবিকভাবে তৈরি হবে।
+              </p>
+            )}
+
+            <div className="flex flex-col gap-2">
+              {voiceReusePrompt.exactMatch ? (
+                <button
+                  type="button"
+                  onClick={handleUseSavedExactVoice}
+                  className="flex min-h-[42px] w-full items-center justify-center gap-2 rounded-lg bg-emerald-700 px-4 text-xs font-semibold text-white transition-colors hover:bg-emerald-800"
+                >
+                  <Check className="h-4 w-4 shrink-0" />
+                  <span>হ্যাঁ, আগের ভয়েসটিই ব্যবহার করুন (০ খরচ)</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handleUseSavedProfileFree}
+                  className="flex min-h-[42px] w-full items-center justify-center gap-2 rounded-lg bg-emerald-700 px-4 text-xs font-semibold text-white transition-colors hover:bg-emerald-800"
+                >
+                  <Check className="h-4 w-4 shrink-0" />
+                  <span>
+                    হ্যাঁ, আগের “{voiceReusePrompt.savedProfile?.voiceLabel}” কণ্ঠে ফ্রিতে বানান
+                  </span>
+                </button>
+              )}
+
+              {voiceReusePrompt.exactMatch && voiceReusePrompt.savedProfile && (
+                <button
+                  type="button"
+                  onClick={handleUseSavedProfileFree}
+                  className="flex min-h-[38px] w-full items-center justify-center gap-2 rounded-lg border border-emerald-300 bg-emerald-50 px-3 text-xs font-semibold text-emerald-900 transition-colors hover:bg-emerald-100"
+                >
+                  <span>
+                    আগের “{voiceReusePrompt.savedProfile.voiceLabel}” কণ্ঠে নতুন করে ফ্রিতে বানান
+                  </span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={handleDeclineReuseGenerateNormal}
+                className="flex min-h-[40px] w-full items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-4 text-xs font-semibold text-slate-800 transition-colors hover:bg-slate-50"
+              >
+                <Sparkles className="h-3.5 w-3.5 shrink-0" />
+                <span>না, স্বাভাবিকভাবে নতুন তৈরি করুন</span>
+              </button>
+            </div>
+
+            <label className="mt-3 flex cursor-pointer items-center gap-2 border-t border-slate-100 pt-3 text-[11px] text-slate-600">
+              <input
+                type="checkbox"
+                checked={askReuseVoice}
+                onChange={(e) => handleToggleAskReuse(e.target.checked)}
+                className="h-3.5 w-3.5 accent-slate-900"
+              />
+              <span>পরবর্তীতে ভয়েস বানানোর আগেও এভাবে অনুমতি চাইবেন</span>
+            </label>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

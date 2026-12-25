@@ -38,6 +38,7 @@ export class ProceduralBgmEngine {
   private isRunning = false;
   private padOsc: OscillatorNode | null = null;
   private padGain: GainNode | null = null;
+  private duckHoldUntil = 0;
 
   constructor(ctx: AudioContext, destination: AudioNode, initialVolume = 0.25) {
     this.ctx = ctx;
@@ -87,23 +88,33 @@ export class ProceduralBgmEngine {
 
   public update(mood: ResolvedBgmMood, isVoiceActive: boolean, volume: number) {
     this.baseVolume = Math.max(0, Math.min(1, volume));
+    const nowCtx = this.ctx.currentTime;
+    const nowMs = performance.now();
+
+    if (isVoiceActive) {
+      // Hold ducked state 480ms after speech ends so tiny mid-sentence breaths never pump music!
+      this.duckHoldUntil = nowMs + 480;
+    }
+    const shouldDuck = isVoiceActive || nowMs < this.duckHoldUntil;
+
     if (mood !== this.currentMood) {
       this.currentMood = mood;
       if (this.padOsc) {
         const baseFreq = MOOD_SCALES[mood][0] * 0.5;
-        this.padOsc.frequency.setTargetAtTime(baseFreq, this.ctx.currentTime, 0.4);
+        this.padOsc.frequency.setTargetAtTime(baseFreq, nowCtx, 0.4);
       }
-      this.filter.frequency.setTargetAtTime(
-        mood === 'happy' ? 2100 : mood === 'emotional' ? 950 : mood === 'dreamy' ? 1600 : 1350,
-        this.ctx.currentTime,
-        0.35
-      );
     }
 
-    // Auto Voice-Ducking: drop smoothly to ~32% while narrator is speaking
-    const duckFactor = isVoiceActive ? 0.32 : 1.0;
-    const targetGain = this.baseVolume * 0.45 * duckFactor;
-    this.masterGain.gain.setTargetAtTime(targetGain, this.ctx.currentTime, isVoiceActive ? 0.12 : 0.35);
+    // Documentary voice-pocket EQ: softly warm music down while narrator speaks, open up during pauses
+    const baseFilterFreq =
+      mood === 'happy' ? 2100 : mood === 'emotional' ? 980 : mood === 'dreamy' ? 1650 : 1400;
+    const targetFilterFreq = shouldDuck ? Math.min(baseFilterFreq, 920) : baseFilterFreq;
+    this.filter.frequency.setTargetAtTime(targetFilterFreq, nowCtx, shouldDuck ? 0.14 : 0.45);
+
+    // Pro Auto Voice-Ducking: drop smoothly to ~20% while speaking, rise warmly to 100% in pauses
+    const duckFactor = shouldDuck ? 0.2 : 1.0;
+    const targetGain = this.baseVolume * 0.48 * duckFactor;
+    this.masterGain.gain.setTargetAtTime(targetGain, nowCtx, shouldDuck ? 0.09 : 0.42);
   }
 
   private scheduleNext() {
@@ -345,28 +356,71 @@ export function renderBgmWavBlob(
   volume = 0.8
 ): Blob {
   const safeDur = Math.max(5, Math.min(1200, durationSec));
-  // 22050Hz mono keeps a 5-min music file ~13MB and 20-min ~52MB (safe for mobile RAM!)
-  const sampleRate = 22050;
+  // 24kHz wide Stereo matches Voice+BGM output while staying memory-safe on mobile
+  const sampleRate = 24000;
   const totalSamples = Math.floor(safeDur * sampleRate);
   const loop = generateLoopBuffer(mood, sampleRate);
-  const out = new Float32Array(totalSamples);
-  const gain = Math.max(0.05, Math.min(1, volume)) * 0.92;
+  const outL = new Float32Array(totalSamples);
+  const outR = new Float32Array(totalSamples);
+  const gain = Math.max(0.05, Math.min(1, volume)) * 0.9;
+  const stereoOffset = Math.floor(sampleRate * 0.011);
   const fadeInLen = Math.min(Math.floor(sampleRate * 1.5), Math.floor(totalSamples * 0.1));
   const fadeOutLen = Math.min(Math.floor(sampleRate * 2.5), Math.floor(totalSamples * 0.15));
 
   for (let i = 0; i < totalSamples; i++) {
-    let s = loop[i % loop.length] * gain;
-    if (i < fadeInLen) s *= i / fadeInLen;
-    else if (i > totalSamples - fadeOutLen) s *= (totalSamples - i) / fadeOutLen;
-    out[i] = s;
+    let fade = 1.0;
+    if (i < fadeInLen) fade = i / fadeInLen;
+    else if (i > totalSamples - fadeOutLen) fade = (totalSamples - i) / fadeOutLen;
+    const mul = gain * fade;
+    outL[i] = loop[i % loop.length] * mul;
+    outR[i] = loop[(i + stereoOffset) % loop.length] * mul;
   }
 
-  return encodeMonoWavFromFloat(out, sampleRate);
+  return encodeStereoWavFromFloat(outL, outR, sampleRate);
+}
+
+function encodeStereoWavFromFloat(left: Float32Array, right: Float32Array, sampleRate: number): Blob {
+  const numChannels = 2;
+  const bytesPerSample = 2;
+  const blockAlign = numChannels * bytesPerSample;
+  const frames = Math.min(left.length, right.length);
+  const dataSize = frames * blockAlign;
+  const buffer = new ArrayBuffer(44 + dataSize);
+  const view = new DataView(buffer);
+
+  const writeStr = (offset: number, s: string) => {
+    for (let i = 0; i < s.length; i++) view.setUint8(offset + i, s.charCodeAt(i));
+  };
+
+  writeStr(0, 'RIFF');
+  view.setUint32(4, 36 + dataSize, true);
+  writeStr(8, 'WAVE');
+  writeStr(12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, numChannels, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * blockAlign, true);
+  view.setUint16(32, blockAlign, true);
+  view.setUint16(34, 16, true);
+  writeStr(36, 'data');
+  view.setUint32(40, dataSize, true);
+
+  let offset = 44;
+  for (let i = 0; i < frames; i++) {
+    const l = Math.max(-1, Math.min(1, left[i]));
+    const r = Math.max(-1, Math.min(1, right[i]));
+    view.setInt16(offset, Math.round(l < 0 ? l * 0x8000 : l * 0x7fff), true);
+    view.setInt16(offset + 2, Math.round(r < 0 ? r * 0x8000 : r * 0x7fff), true);
+    offset += 4;
+  }
+  return new Blob([buffer], { type: 'audio/wav' });
 }
 
 /**
- * Mixes a decoded voice AudioBuffer with lush looping background music (with smooth
- * automatic voice-ducking!) into a single downloadable WAV of ANY length.
+ * Mixes a decoded voice AudioBuffer with wide Stereo looping background music
+ * (dead-center crystal-clear voice + airy stereo BGM with smooth auto-ducking!)
+ * into a single downloadable Stereo WAV of ANY length.
  */
 export function mixVoiceAndBgmWavBlob(
   voiceBuffer: AudioBuffer,
@@ -374,11 +428,13 @@ export function mixVoiceAndBgmWavBlob(
   bgmVolume = 0.25,
   envelope?: number[]
 ): Blob {
-  const sampleRate = 22050;
+  // Preserve native clarity (up to 48kHz for studio mics, 24kHz for AI voices)
+  const sampleRate = Math.min(48000, Math.max(24000, voiceBuffer.sampleRate));
   const duration = Math.min(1200, voiceBuffer.duration);
   const totalSamples = Math.max(1, Math.floor(duration * sampleRate));
   const loop = generateLoopBuffer(mood, sampleRate);
-  const out = new Float32Array(totalSamples);
+  const outL = new Float32Array(totalSamples);
+  const outR = new Float32Array(totalSamples);
 
   const channels = voiceBuffer.numberOfChannels;
   const srcRate = voiceBuffer.sampleRate;
@@ -386,9 +442,17 @@ export function mixVoiceAndBgmWavBlob(
   const srcData: Float32Array[] = [];
   for (let c = 0; c < channels; c++) srcData.push(voiceBuffer.getChannelData(c));
 
-  const baseBgm = Math.max(0.04, Math.min(1, bgmVolume)) * 0.45;
+  const baseBgm = Math.max(0.04, Math.min(1, bgmVolume)) * 0.46;
   const fadeOutLen = Math.min(Math.floor(sampleRate * 1.8), Math.floor(totalSamples * 0.1));
+  const holdSamples = Math.floor(sampleRate * 0.48); // 480ms hold prevents mid-sentence pumping
+  const attackCoeff = 1 - Math.exp(-1 / (sampleRate * 0.045)); // Fast ~45ms duck attack
+  const releaseCoeff = 1 - Math.exp(-1 / (sampleRate * 0.45)); // Smooth ~450ms swell release
+  // Subtle 11ms Haas stereo offset wraps BGM around the sides so dead-center voice stays ultra-clear
+  const stereoOffset = Math.floor(sampleRate * 0.011);
   let smoothDuck = 1.0;
+  let holdLeft = 0;
+  let bgmLpL = 0;
+  let bgmLpR = 0;
 
   for (let i = 0; i < totalSamples; i++) {
     const srcPos = Math.min(voiceBuffer.length - 1, i * ratio);
@@ -407,15 +471,41 @@ export function mixVoiceAndBgmWavBlob(
     const envIdx = envelope ? Math.floor((i / sampleRate) * 10) : -1;
     const isSpeaking =
       envelope && envIdx >= 0 && envIdx < envelope.length
-        ? (envelope[envIdx] ?? 0) > 0.12
-        : Math.abs(v) > 0.04;
-    const targetDuck = isSpeaking ? 0.32 : 1.0;
-    smoothDuck += (targetDuck - smoothDuck) * 0.0025;
+        ? (envelope[envIdx] ?? 0) > 0.1
+        : Math.abs(v) > 0.032;
 
-    let m = loop[i % loop.length] * baseBgm * smoothDuck;
-    if (i > totalSamples - fadeOutLen) m *= (totalSamples - i) / fadeOutLen;
-    out[i] = Math.tanh((v * 0.95 + m) * 1.05);
+    if (isSpeaking) {
+      holdLeft = holdSamples;
+    } else if (holdLeft > 0) {
+      holdLeft--;
+    }
+
+    const shouldDuck = holdLeft > 0;
+    const targetDuck = shouldDuck ? 0.19 : 1.0;
+    const coeff = targetDuck < smoothDuck ? attackCoeff : releaseCoeff;
+    smoothDuck += (targetDuck - smoothDuck) * coeff;
+
+    const lpAlpha = shouldDuck ? 0.2 : 0.62;
+    const rawML = loop[i % loop.length];
+    const rawMR = loop[(i + stereoOffset) % loop.length];
+    bgmLpL += (rawML - bgmLpL) * lpAlpha;
+    bgmLpR += (rawMR - bgmLpR) * (lpAlpha * 0.96);
+
+    const fadeMul = i > totalSamples - fadeOutLen ? (totalSamples - i) / fadeOutLen : 1.0;
+    const mL = bgmLpL * baseBgm * smoothDuck * fadeMul;
+    const mR = bgmLpR * baseBgm * smoothDuck * fadeMul;
+
+    const softLimit = (x: number) => {
+      const mag = Math.abs(x);
+      if (mag <= 0.84) return x;
+      const excess = (mag - 0.84) / 0.35;
+      const lim = 0.84 + 0.09 * (excess / (1 + excess));
+      return Math.max(-0.94, Math.min(0.94, x < 0 ? -lim : lim));
+    };
+
+    outL[i] = softLimit(v * 0.96 + mL);
+    outR[i] = softLimit(v * 0.96 + mR);
   }
 
-  return encodeMonoWavFromFloat(out, sampleRate);
+  return encodeStereoWavFromFloat(outL, outR, sampleRate);
 }

@@ -45,13 +45,37 @@ export function makeLineOverrideKey(text: string): string {
 }
 
 /**
+ * Keeps pasted Bengali text 100% pure & intact:
+ * - Normalizes decomposed Unicode (e.g. NFD "ে+া" -> "ো", "য+়" -> "য়", "ড+়" -> "ড়", "ঢ+়" -> "ঢ়")
+ * - Preserves U+200C (ZWNJ) and U+200D (ZWJ), which are mandatory for pure Bengali conjuncts like "র‍্য", "ব‍্য", "র‍্যাব"!
+ * - Removes only invisible junk (ZWSP U+200B, BOM U+FEFF, control chars) and turns NBSP into regular spaces.
+ */
+export function normalizePureBengali(raw: string): string {
+  if (!raw) return '';
+  return raw
+    .replace(/\r\n/g, '\n')
+    .replace(/\r/g, '\n')
+    .replace(/\u00A0/g, ' ')
+    .replace(/[\u200B\uFEFF]/g, '')
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '')
+    // Recombine common split Bengali vowel signs copied from PDF/Facebook/Word
+    .replace(/\u09C7\u09BE/g, '\u09CB') // ে + া -> ো
+    .replace(/\u09C7\u09D7/g, '\u09CC') // ে + ৗ -> ৌ
+    .replace(/\u0985\u09BE/g, '\u0986') // অ + া -> আ
+    .replace(/\u09AF\u09BC/g, '\u09DF') // য + ় -> য়
+    .replace(/\u09A1\u09BC/g, '\u09DC') // ড + ় -> ড়
+    .replace(/\u09A2\u09BC/g, '\u09DD') // ঢ + ় -> ঢ়
+    .normalize('NFC');
+}
+
+/**
  * Splits a Bengali story into readable subtitle lines:
  * 1) Split at "।", "?", "!", ellipsis ("..." / "…"), standalone English ".", and newlines.
  * 2) Preserves decimal numbers like "৩.৫" or "3.5" intact.
  * 3) If a line is longer than ~60 characters, split it again at commas.
  */
 export function splitStoryIntoLines(story: string): string[] {
-  const normalized = story.replace(/\r\n/g, '\n').replace(/\r/g, '\n').trim();
+  const normalized = normalizePureBengali(story).trim();
   if (!normalized) return [];
 
   const rawSegments = normalized
@@ -276,9 +300,15 @@ export function extractDialogue(text: string): string | null {
   if (firstClause && firstClause.length >= 10 && firstClause.length <= 82) {
     return `${firstClause}…`;
   }
-  const cut = raw.slice(0, 78);
-  const lastSpace = cut.lastIndexOf(' ');
-  return `${(lastSpace > 25 ? cut.slice(0, lastSpace) : cut).trim()}…`;
+  // Never slice mid-word or mid-Bengali conjunct — always break at a word boundary!
+  const words = raw.split(/\s+/);
+  let out = '';
+  for (const w of words) {
+    const candidate = out ? `${out} ${w}` : w;
+    if (out && candidate.length > 78) break;
+    out = candidate;
+  }
+  return `${(out || words[0] || raw).trim()}…`;
 }
 
 export interface ParsedScriptLine {
@@ -307,6 +337,21 @@ const CUE_RULES: Array<{
 }> = [
   { re: /কান্না|কাঁদ|অশ্রু|ক্রন্দন|ভেজা\s*কণ্ঠ|cry|tear|sob/i, style: 'tearful, trembling, choked-up voice on the verge of crying', emotion: 'sad', action: 'cry' },
   { re: /ফিসফিস|চুপচাপ|গোপনে|মৃদু\s*স্বর|whisper/i, style: 'hushed, intimate whisper with quiet tension', emotion: 'suspense' },
+  { re: /যন্ত্রণা|ব্যথা|ছটফট|আর্তনাদ|pain|agony/i, style: 'raw physical or emotional pain and agony, tight trembling breath, heavy pauses', emotion: 'sad' },
+  { re: /অস্বস্তি|লজ্জা|দ্বিধা|ইতস্তত|সংকোচ|discomfort|awkward/i, style: 'hesitant, awkward, uneasy human voice with subtle micro-pauses', emotion: 'suspense' },
+  { re: /অশান্তি|অস্থির|উদ্বেগ|টেনশন|দুশ্চিন্তা|anxious|restless/i, style: 'anxious, restless, unsettled cadence with uneven hurried breath', emotion: 'suspense' },
+  { re: /স্বস্তি|বাঁচলাম|নিশ্চিন্ত|relief/i, style: 'soft relaxed exhale of genuine relief, warm calm returning', emotion: 'calm' },
+  { re: /ঈর্ষা|হিংসা|জ্বলে\s*পুড়ে|jealous|envy/i, style: 'tense, guarded, slightly bitter jealous tone', emotion: 'suspense' },
+  { re: /বিশ্বাসঘাতক|প্রতারণা|ধোঁকা|বেঈমান|betray/i, style: 'stunned, bitterly hurt and betrayed voice trembling quietly', emotion: 'sad' },
+  { re: /সংকল্প|জেদ|প্রতিজ্ঞা|পারেই\s*ছাড়ব|অবশ্যই\s*পারব|determin/i, style: 'fierce, grounded, resolute voice full of unshakable determination', emotion: 'inspire' },
+  { re: /কৃতজ্ঞ|ধন্যবাদ|দোয়া\s*করি|শুকরিয়া|gratitud|thankful/i, style: 'warm, humble, deeply grateful and heartfelt tone', emotion: 'love' },
+  { re: /একাকী|নিঃসঙ্গ|নির্জন|lonely|alone/i, style: 'quiet, distant, deeply lonely voice with lingering soft silence', emotion: 'sad' },
+  { re: /মিনতি|আকুতি|অনুনয়|দয়া\s*করে|হাত\s*জোড়|plead|beg/i, style: 'fragile, trembling, earnestly pleading human tone', emotion: 'regret' },
+  { re: /বিস্মিত|মুগ্ধ|অপূর্ব\s*দৃশ্য|wonder|awe/i, style: 'soft breathy awe and heartfelt wonder', emotion: 'happy' },
+  { re: /বৃষ্টি|বর্ষা|মেঘলা|টাপুর\s*টুপুর|শ্রাবণ|rain|monsoon/i, style: 'soft, cozy, wistful rainy-day storytelling tone with gentle unhurried flow', emotion: 'calm' },
+  { re: /রোদ|রৌদ্র|সকালের\s*আলো|ভোর|সূর্য|sun|morning|warmth/i, style: 'bright, airy, sunlit morning voice radiating fresh warmth and hope', emotion: 'happy' },
+  { re: /ছায়া|বটতলা|ঠান্ডা\s*হাওয়া|সন্ধ্যা|বিকেল|shade|breeze|evening/i, style: 'cool, serene, shaded-afternoon calm tone speaking softly and peacefully', emotion: 'calm' },
+  { re: /ঝড়|বজ্রপাত|বিদ্যুৎ|তুফান|কালো\s*রাত|storm|thunder/i, style: 'tense, dramatic, urgent storm-night voice rising and falling like thunder', emotion: 'suspense' },
   { re: /আক্ষেপ|আফসোস|অনুতাপ|দীর্ঘশ্বাস|হায়|regret|sigh/i, style: 'deeply wistful, sighing, regretful tone with lingering pauses', emotion: 'regret' },
   { re: /দুঃখ|কষ্ট|বেদনা|হতাশ|মন\s*খারাপ|sad|sorrow/i, style: 'soft, sorrowful, heartbroken tone spoken slowly', emotion: 'sad' },
   { re: /হাস|হেসে|খুশি|আনন্দ|প্রফুল্ল|smile|laugh|happy|joy/i, style: 'warm smiling voice with genuine cheerful laughter in tone', emotion: 'happy' },
@@ -374,19 +419,23 @@ export function parseScriptLine(raw: string): ParsedScriptLine {
     }
   }
 
-  // 2) Extract all inline (...) and [...] stage directions anywhere in the line
+  // 2) Extract inline (...) and [...] stage directions ONLY when they are real acting cues
+  // Ordinary Bengali parenthetical phrases like "(তার বয়স ১০ বছর)" remain 100% intact!
   const cueRegex = /\[([^\]\n]{1,70})\]|\(([^()\n]{1,70})\)/g;
   const stripped = working
     .replace(cueRegex, (full, br: string | undefined, par: string | undefined) => {
       const inside = (br ?? par ?? '').trim();
       if (!inside) return '';
-      // Keep short numeric/unit parentheticals like "(২৫০ মি.লি.)" or "(GAU)" spoken if clearly not an acting cue
-      const looksNumericUnit = /^[\d০-৯.,\s%°+–-]+(মি\.?লি\.?|কেজি|গ্রাম|°C|C|F|দিন|মাস|বছর|ঘণ্টা|টাকা|%)?$/i.test(inside);
+      const isBracketed = br !== undefined;
       const isKnownCue = CUE_RULES.some((r) => r.re.test(inside));
+      if (!isKnownCue && !isBracketed) {
+        return full;
+      }
+      // Keep plain numeric/unit or acronym brackets spoken unless clearly a cue
+      const looksNumericUnit = /^[\d০-৯.,\s%°+–-]+(মি\.?লি\.?|কেজি|গ্রাম|°C|C|F|দিন|মাস|বছর|ঘণ্টা|টাকা|%)?$/i.test(inside);
       if (looksNumericUnit && !isKnownCue) {
         return full;
       }
-      // Keep plain acronyms like (DNA) or (GAU) or (FMD) in speech unless it's a direction
       if (/^[A-Z]{2,6}$/.test(inside) && !isKnownCue) {
         return full;
       }

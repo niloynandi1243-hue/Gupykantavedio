@@ -12,6 +12,7 @@ import { getTimelineOffsets, renderVideoFrame } from '../canvas/frameRenderer';
 import { SCENE_META_MAP } from '../canvas/scenes';
 import { formatBnTime, sampleSpeechLevel, toBnDigits } from '../utils/storyParser';
 import { ProceduralBgmEngine } from '../utils/bgmEngine';
+import { ProceduralSfxEngine } from '../utils/sfxEngine';
 import { CHARACTER_MAP } from '../data/themes';
 
 interface StudioPreviewProps {
@@ -153,9 +154,10 @@ export function StudioPreview({
   const currentTimeRef = useRef<number>(0);
   const audioStartedForPlayRef = useRef<boolean>(false);
 
-  // Live BGM preview engine
+  // Live BGM & Atmosphere SFX preview engines
   const bgmCtxRef = useRef<AudioContext | null>(null);
   const bgmEngineRef = useRef<ProceduralBgmEngine | null>(null);
+  const sfxEngineRef = useRef<ProceduralSfxEngine | null>(null);
 
   // Live Bengali TTS (speechSynthesis) refs — strictly preview-only, voice-paced so sentences never cut off
   const ttsPhaseRef = useRef<TtsPhase | null>(null);
@@ -207,6 +209,8 @@ export function StudioPreview({
   const stopBgm = () => {
     bgmEngineRef.current?.stop();
     bgmEngineRef.current = null;
+    sfxEngineRef.current?.stop();
+    sfxEngineRef.current = null;
     if (bgmCtxRef.current) {
       bgmCtxRef.current.close().catch(() => {});
       bgmCtxRef.current = null;
@@ -216,7 +220,9 @@ export function StudioPreview({
   const startBgmIfNeeded = (timelineT: number) => {
     stopBgm();
     const ps = postSettingsRef.current;
-    if (!ps.bgmEnabled || ps.bgmVolume <= 0.01) return;
+    const wantBgm = ps.bgmEnabled && ps.bgmVolume > 0.01;
+    const wantSfx = ps.sfxEnabled !== false && (ps.sfxVolume ?? 0.55) > 0.01;
+    if (!wantBgm && !wantSfx) return;
     try {
       const AudioCtx =
         window.AudioContext ||
@@ -224,11 +230,20 @@ export function StudioPreview({
       if (!AudioCtx) return;
       const ctx = new AudioCtx();
       if (ctx.state === 'suspended') ctx.resume().catch(() => {});
-      const engine = new ProceduralBgmEngine(ctx, ctx.destination, ps.bgmVolume);
-      const { introDur: idur } = getTimelineOffsets(ps, storyDurationRef.current);
-      engine.start(getMoodAt(timelineT, idur, linesRef.current, ps), ps.bgmVolume);
+      if (wantBgm) {
+        const engine = new ProceduralBgmEngine(ctx, ctx.destination, ps.bgmVolume);
+        const { introDur: idur } = getTimelineOffsets(ps, storyDurationRef.current);
+        engine.start(getMoodAt(timelineT, idur, linesRef.current, ps), ps.bgmVolume);
+        bgmEngineRef.current = engine;
+      }
+      if (wantSfx) {
+        sfxEngineRef.current = new ProceduralSfxEngine(
+          ctx,
+          ctx.destination,
+          ps.sfxVolume ?? 0.55
+        );
+      }
       bgmCtxRef.current = ctx;
-      bgmEngineRef.current = engine;
     } catch {
       // Non-fatal
     }
@@ -614,15 +629,16 @@ export function StudioPreview({
         return;
       }
 
+      const storyT = nextTime - curIntro;
+      const speech =
+        audioUrlRef.current && storyT >= 0 && storyT <= sDur
+          ? sampleSpeechLevel(envelopeRef.current, storyT)
+          : ttsSpeakingRef.current
+          ? 0.45
+          : 0;
+
       // Live BGM mood & auto voice-ducking
       if (bgmEngineRef.current) {
-        const storyT = nextTime - curIntro;
-        const speech =
-          audioUrlRef.current && storyT >= 0 && storyT <= sDur
-            ? sampleSpeechLevel(envelopeRef.current, storyT)
-            : ttsSpeakingRef.current
-            ? 0.45
-            : 0;
         bgmEngineRef.current.update(
           getMoodAt(nextTime, curIntro, linesRef.current, ps),
           speech > 0.12,
@@ -645,6 +661,24 @@ export function StudioPreview({
         speechEnvelope: envelopeRef.current,
         customImages: customImagesRef.current,
       });
+
+      // Live copyright-free scene atmosphere & SFX (rain, night crickets, birds, whoosh)
+      if (sfxEngineRef.current) {
+        if (ps.sfxEnabled === false || storyT < 0 || storyT >= sDur || idx < 0) {
+          sfxEngineRef.current.silenceAtmosphere();
+        } else {
+          const line = linesRef.current[idx];
+          sfxEngineRef.current.setVolume(ps.sfxVolume ?? 0.55);
+          if (line) {
+            sfxEngineRef.current.triggerForScene(
+              line.overrideKey,
+              line.sfx,
+              speech > 0.12,
+              line.sceneId
+            );
+          }
+        }
+      }
       setActiveIndex(idx);
 
       // Start speaking the next phase ONLY after the previous phase finishes cleanly
@@ -675,15 +709,20 @@ export function StudioPreview({
     };
   }, [isPlaying, width, height, theme, defaultCharacter]);
 
-  // Live volume update if user adjusts BGM slider while playing
+  // Live toggle update if user changes BGM/SFX switches while playing
   useEffect(() => {
-    if (isPlaying && !postSettings.bgmEnabled) {
+    if (!isPlaying) return;
+    const wantBgm = postSettings.bgmEnabled && postSettings.bgmVolume > 0.01;
+    const wantSfx = postSettings.sfxEnabled !== false && (postSettings.sfxVolume ?? 0.55) > 0.01;
+    if (!wantBgm && !wantSfx) {
       stopBgm();
-    } else if (isPlaying && postSettings.bgmEnabled && !bgmEngineRef.current) {
+    } else if ((wantBgm && !bgmEngineRef.current) || (wantSfx && !sfxEngineRef.current)) {
       startBgmIfNeeded(currentTimeRef.current);
+    } else if (sfxEngineRef.current && !wantSfx) {
+      sfxEngineRef.current.silenceAtmosphere();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [postSettings.bgmEnabled]);
+  }, [postSettings.bgmEnabled, postSettings.sfxEnabled]);
 
   const togglePlay = () => {
     if (lines.length === 0 || totalDuration <= 0 || isExporting) return;

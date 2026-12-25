@@ -22,6 +22,19 @@ import {
   getScale,
 } from './drawHelpers';
 import { sampleSpeechLevel } from '../utils/storyParser';
+import {
+  MOTION_THEME,
+  clamp01,
+  computeEnterExitMotion,
+  drawAnimatedBgMesh,
+  drawCinematicColorGrade,
+  drawFilmGrainAndVignette,
+  easeInOutQuart,
+  easeOutCubic,
+  interpolateClamped,
+  springProgress,
+  staggerDelaySec,
+} from './motionGraphics';
 
 export const INTRO_DURATION = 3.0;
 export const QUIZ_DURATION = 4.2;
@@ -158,11 +171,11 @@ function wrapTextSafely(
   if (lines.length <= maxLines) return lines;
 
   const kept = lines.slice(0, maxLines);
-  let last = kept[maxLines - 1];
-  while (last.length > 1 && ctx.measureText(`${last}…`).width > maxWidth) {
-    last = last.slice(0, -1).trimEnd();
+  const lastWords = kept[maxLines - 1].split(/\s+/).filter(Boolean);
+  while (lastWords.length > 1 && ctx.measureText(`${lastWords.join(' ')}…`).width > maxWidth) {
+    lastWords.pop();
   }
-  kept[maxLines - 1] = `${last}…`;
+  kept[maxLines - 1] = `${lastWords.join(' ')}…`;
   return kept;
 }
 
@@ -185,7 +198,9 @@ function drawKaraokeSubtitle(
   h: number,
   theme: ThemeConfig,
   lineElapsed = 0.5,
-  emotion?: string
+  emotion?: string,
+  lineDur = 4.0,
+  useMotion = true
 ) {
   if (!text.trim()) return;
 
@@ -232,16 +247,33 @@ function drawKaraokeSubtitle(
   const boxY = Math.max(h * 0.08, h - bottomMargin - boxH);
   const radius = Math.min(24, boxH * 0.3);
 
-  // Subtle dynamic pop-in spring when a new line enters
-  const enterP = Math.max(0, Math.min(1, lineElapsed / 0.24));
-  const easeOut = 1 - Math.pow(1 - enterP, 3);
-  const popScale = 0.94 + 0.06 * easeOut;
-  const slideOffset = (1 - easeOut) * 14;
+  // Spring multi-property entrance (opacity + translateY + scale) & faster ~10-frame exit
+  const motion = useMotion
+    ? computeEnterExitMotion(lineElapsed, lineDur, {
+        enterFrames: MOTION_THEME.frames.fastEnter,
+        exitFrames: MOTION_THEME.frames.exit,
+        slidePx: 18,
+        startScale: 0.92,
+        springPreset: MOTION_THEME.springs.snappy,
+        enableBreathe: true,
+      })
+    : (() => {
+        const enterP = clamp01(lineElapsed / 0.24);
+        const easeOut = easeOutCubic(enterP);
+        return {
+          opacity: Math.max(0.25, easeOut),
+          scale: 0.94 + 0.06 * easeOut,
+          offsetY: (1 - easeOut) * 14,
+          exitFactor: 0,
+          breatheY: 0,
+          breatheScale: 1,
+        };
+      })();
 
-  ctx.translate(w * 0.5, boxY + boxH * 0.5 + slideOffset);
-  ctx.scale(popScale, popScale);
+  ctx.translate(w * 0.5, boxY + boxH * 0.5 + motion.offsetY);
+  ctx.scale(motion.scale, motion.scale);
   ctx.translate(-w * 0.5, -(boxY + boxH * 0.5));
-  ctx.globalAlpha = Math.max(0.25, easeOut);
+  ctx.globalAlpha = motion.opacity;
 
   ctx.fillStyle = 'rgba(15, 23, 42, 0.88)';
   ctx.strokeStyle = EMOTION_ACCENT_COLOR[emotion ?? 'calm'] ?? 'rgba(255, 255, 255, 0.22)';
@@ -298,7 +330,9 @@ function drawViralPopSubtitle(
   h: number,
   theme: ThemeConfig,
   lineElapsed: number,
-  emotion?: string
+  emotion?: string,
+  lineDur = 4.0,
+  useMotion = true
 ) {
   const cleaned = text.trim();
   if (!cleaned) return;
@@ -344,11 +378,31 @@ function drawViralPopSubtitle(
   const padY = 18 * s;
   const boxW = Math.min(w * 0.92, totalW + padX * 2);
   const boxH = fontSize * 1.45 + padY * 1.4;
-  const enterP = Math.max(0, Math.min(1, lineElapsed / 0.18));
-  const ease = 1 - Math.pow(1 - enterP, 3);
+  const motion = useMotion
+    ? computeEnterExitMotion(lineElapsed, lineDur, {
+        enterFrames: MOTION_THEME.frames.fastEnter,
+        exitFrames: MOTION_THEME.frames.exit,
+        slidePx: 16,
+        startScale: 0.9,
+        springPreset: MOTION_THEME.springs.bouncy,
+        enableBreathe: false,
+      })
+    : (() => {
+        const enterP = clamp01(lineElapsed / 0.18);
+        const ease = easeOutCubic(enterP);
+        return {
+          opacity: 1,
+          scale: 0.92 + 0.08 * ease,
+          offsetY: 0,
+          exitFactor: 0,
+          breatheY: 0,
+          breatheScale: 1,
+        };
+      })();
 
-  ctx.translate(w * 0.5, centerY);
-  ctx.scale(0.92 + 0.08 * ease, 0.92 + 0.08 * ease);
+  ctx.globalAlpha = motion.opacity;
+  ctx.translate(w * 0.5, centerY + motion.offsetY);
+  ctx.scale(motion.scale, motion.scale);
   ctx.translate(-w * 0.5, -centerY);
 
   ctx.fillStyle = 'rgba(15, 23, 42, 0.78)';
@@ -364,11 +418,17 @@ function drawViralPopSubtitle(
     const ww = widths[i];
     const wordCx = cursorX + ww * 0.5;
     const isAct = i === localActive;
+    const wordSpring = useMotion
+      ? springProgress(lineElapsed, MOTION_THEME.springs.snappy, staggerDelaySec(i, MOTION_THEME.frames.staggerTight))
+      : 1;
+    const wordPopY = useMotion ? (1 - wordSpring) * 10 * s : 0;
 
     ctx.save();
-    ctx.translate(wordCx, centerY);
+    ctx.translate(wordCx, centerY + wordPopY);
+    if (useMotion) ctx.globalAlpha = Math.max(0.15, Math.min(1, wordSpring));
     if (isAct) {
-      ctx.scale(1.13, 1.13);
+      const actScale = useMotion ? 1.1 + 0.06 * Math.sin(clamp01((lineElapsed * 12) % Math.PI)) * 0.2 : 1.13;
+      ctx.scale(actScale, actScale);
       ctx.fillStyle = theme.subtitleFill;
       ctx.beginPath();
       ctx.roundRect(-ww * 0.5 - 10 * s, -fontSize * 0.68, ww + 20 * s, fontSize * 1.36, 12 * s);
@@ -402,59 +462,88 @@ function drawKeyTermBadge(
   h: number,
   lineElapsed: number,
   theme: ThemeConfig,
-  stepLabel?: string
+  stepLabel?: string,
+  lineDur = 4.0,
+  useMotion = true
 ) {
   const cleanedTerm = term.trim();
   const cleanedStep = (stepLabel ?? '').trim();
   if (!cleanedTerm && !cleanedStep) return;
   const s = getScale(w, h);
-  const enter = Math.max(0, Math.min(1, lineElapsed / 0.28));
-  const ease = 1 - Math.pow(1 - enter, 3);
   const fontSize = Math.max(17, Math.round(22 * s));
 
   ctx.save();
-  ctx.globalAlpha = ease;
-  let cursorX = 22 * s - (1 - ease) * 32 * s;
+  let cursorX = 22 * s;
   const by = 22 * s;
   const bh = 44 * s;
 
   if (cleanedStep) {
+    const mStep = useMotion
+      ? computeEnterExitMotion(lineElapsed, lineDur, {
+          delayFrames: 0,
+          enterFrames: MOTION_THEME.frames.fastEnter,
+          exitFrames: MOTION_THEME.frames.exit,
+          slidePx: 14,
+          startScale: 0.85,
+          springPreset: MOTION_THEME.springs.bouncy,
+        })
+      : { opacity: easeOutCubic(lineElapsed / 0.28), scale: 1, offsetY: 0, exitFactor: 0, breatheY: 0, breatheScale: 1 };
     ctx.font = `800 ${Math.max(15, Math.round(20 * s))}px "Noto Sans Bengali", sans-serif`;
     const sw = ctx.measureText(cleanedStep).width;
     const sbw = Math.min(w * 0.34, sw + 30 * s);
+    ctx.save();
+    ctx.globalAlpha = mStep.opacity;
+    ctx.translate(cursorX + sbw * 0.5, by + bh * 0.5 + mStep.offsetY);
+    ctx.scale(mStep.scale, mStep.scale);
     ctx.fillStyle = '#ea580c';
     ctx.strokeStyle = '#fef08a';
     ctx.lineWidth = Math.max(2.2, 2.6 * s);
     ctx.beginPath();
-    ctx.roundRect(cursorX, by, sbw, bh, 14 * s);
+    ctx.roundRect(-sbw * 0.5, -bh * 0.5, sbw, bh, 14 * s);
     ctx.fill();
     ctx.stroke();
 
     ctx.fillStyle = '#ffffff';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(cleanedStep, cursorX + sbw * 0.5, by + bh * 0.52, sbw - 14 * s);
+    ctx.fillText(cleanedStep, 0, bh * 0.02, sbw - 14 * s);
+    ctx.restore();
     cursorX += sbw + 10 * s;
   }
 
   if (cleanedTerm) {
+    const mTerm = useMotion
+      ? computeEnterExitMotion(lineElapsed, lineDur, {
+          delayFrames: cleanedStep ? MOTION_THEME.frames.stagger : 0,
+          enterFrames: MOTION_THEME.frames.fastEnter,
+          exitFrames: MOTION_THEME.frames.exit,
+          slidePx: 14,
+          startScale: 0.88,
+          springPreset: MOTION_THEME.springs.snappy,
+        })
+      : { opacity: easeOutCubic(lineElapsed / 0.28), scale: 1, offsetY: 0, exitFactor: 0, breatheY: 0, breatheScale: 1 };
     ctx.font = `800 ${fontSize}px "Noto Sans Bengali", sans-serif`;
     const tw = ctx.measureText(cleanedTerm).width;
     const maxW = Math.max(120 * s, w * 0.68 - cursorX);
     const bw = Math.min(maxW, tw + 40 * s);
 
+    ctx.save();
+    ctx.globalAlpha = mTerm.opacity;
+    ctx.translate(cursorX + bw * 0.5, by + bh * 0.5 + mTerm.offsetY);
+    ctx.scale(mTerm.scale, mTerm.scale);
     ctx.fillStyle = '#0f766e';
     ctx.strokeStyle = theme.subtitleFill;
     ctx.lineWidth = Math.max(2.4, 2.8 * s);
     ctx.beginPath();
-    ctx.roundRect(cursorX, by, bw, bh, 14 * s);
+    ctx.roundRect(-bw * 0.5, -bh * 0.5, bw, bh, 14 * s);
     ctx.fill();
     ctx.stroke();
 
     ctx.fillStyle = '#fef08a';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(cleanedTerm, cursorX + bw * 0.5, by + bh * 0.52, bw - 18 * s);
+    ctx.fillText(cleanedTerm, 0, bh * 0.02, bw - 18 * s);
+    ctx.restore();
   }
   ctx.restore();
 }
@@ -560,14 +649,28 @@ function drawIntroCard(
   hookText: string,
   channelName: string,
   theme: ThemeConfig,
-  character: CharacterConfig
+  character: CharacterConfig,
+  useMotion = true
 ) {
   const s = getScale(w, h);
   const lw = getOutlineWidth(w, h);
   const o = theme.outline;
   const isPortrait = h > w;
 
-  fillSky(ctx, w, h, theme.skyTop, theme.skyBottom);
+  if (useMotion) {
+    drawAnimatedBgMesh(
+      ctx,
+      w,
+      h,
+      t,
+      theme.skyTop,
+      theme.skyBottom,
+      'rgba(253, 224, 71, 0.24)',
+      'rgba(56, 189, 248, 0.18)'
+    );
+  } else {
+    fillSky(ctx, w, h, theme.skyTop, theme.skyBottom);
+  }
   drawSunWithRays(ctx, w * 0.5, h * 0.34, 92 * s, t, theme.sun, o, lw, 14);
   drawCloud(ctx, w * 0.16 + Math.sin(t) * 18 * s, h * 0.2, 52 * s, '#fff', o, lw);
   drawCloud(ctx, w * 0.84 - Math.sin(t * 0.9) * 18 * s, h * 0.22, 48 * s, '#fff', o, lw);
@@ -586,13 +689,25 @@ function drawIntroCard(
 
   const hasHook = Boolean(hookText.trim());
   const headline = hasHook ? hookText.trim() : title.trim();
-  const pop = Math.min(1, t / 0.38);
-  const ease = 1 - Math.pow(1 - pop, 3);
+  const cardMotion = useMotion
+    ? computeEnterExitMotion(t, INTRO_DURATION, {
+        delayFrames: 2,
+        enterFrames: MOTION_THEME.frames.enter,
+        exitFrames: MOTION_THEME.frames.exit,
+        slidePx: 28,
+        startScale: 0.82,
+        springPreset: MOTION_THEME.springs.bouncy,
+      })
+    : (() => {
+        const pop = Math.min(1, t / 0.38);
+        const ease = easeOutCubic(pop);
+        return { opacity: ease, scale: 0.84 + 0.16 * ease, offsetY: 0, exitFactor: 0, breatheY: 0, breatheScale: 1 };
+      })();
 
   ctx.save();
-  ctx.translate(w * 0.5, h * (isPortrait ? 0.38 : 0.4));
-  ctx.scale(0.84 + 0.16 * ease, 0.84 + 0.16 * ease);
-  ctx.globalAlpha = ease;
+  ctx.translate(w * 0.5, h * (isPortrait ? 0.38 : 0.4) + cardMotion.offsetY);
+  ctx.scale(cardMotion.scale, cardMotion.scale);
+  ctx.globalAlpha = cardMotion.opacity;
 
   const fontSize = Math.round((isPortrait ? 52 : 62) * Math.max(0.84, s));
   ctx.font = `800 ${fontSize}px "Noto Sans Bengali", sans-serif`;
@@ -673,14 +788,28 @@ function drawOutroCard(
   t: number,
   outroText: string,
   channelName: string,
-  theme: ThemeConfig
+  theme: ThemeConfig,
+  useMotion = true
 ) {
   const s = getScale(w, h);
   const lw = getOutlineWidth(w, h);
   const o = theme.outline;
   const isPortrait = h > w;
 
-  fillSky(ctx, w, h, '#1e1b4b', '#831843');
+  if (useMotion) {
+    drawAnimatedBgMesh(
+      ctx,
+      w,
+      h,
+      t,
+      '#1e1b4b',
+      '#831843',
+      'rgba(244, 114, 182, 0.24)',
+      'rgba(129, 140, 248, 0.22)'
+    );
+  } else {
+    fillSky(ctx, w, h, '#1e1b4b', '#831843');
+  }
 
   for (let i = 0; i < 12; i++) {
     const hx = ((i * 97 * s + w * 0.08) % (w * 0.9)) + w * 0.05;
@@ -688,12 +817,25 @@ function drawOutroCard(
     drawHeart(ctx, hx, hy, (14 + (i % 3) * 6) * s, i % 2 === 0 ? '#fb7185' : '#fde047', o, lw * 0.6);
   }
 
-  const pop = Math.min(1, t / 0.45);
-  const ease = 1 - Math.pow(1 - pop, 3);
+  const cardMotion = useMotion
+    ? computeEnterExitMotion(t, OUTRO_DURATION, {
+        delayFrames: 0,
+        enterFrames: MOTION_THEME.frames.enter,
+        exitFrames: MOTION_THEME.frames.exit,
+        slidePx: 26,
+        startScale: 0.85,
+        springPreset: MOTION_THEME.springs.bouncy,
+      })
+    : (() => {
+        const pop = Math.min(1, t / 0.45);
+        const ease = easeOutCubic(pop);
+        return { opacity: 1, scale: 0.88 + 0.12 * ease, offsetY: 0, exitFactor: 0, breatheY: 0, breatheScale: 1 };
+      })();
 
   ctx.save();
-  ctx.translate(w * 0.5, h * (isPortrait ? 0.34 : 0.36));
-  ctx.scale(0.88 + 0.12 * ease, 0.88 + 0.12 * ease);
+  ctx.globalAlpha = cardMotion.opacity;
+  ctx.translate(w * 0.5, h * (isPortrait ? 0.34 : 0.36) + cardMotion.offsetY);
+  ctx.scale(cardMotion.scale, cardMotion.scale);
 
   const fontSize = Math.round((isPortrait ? 40 : 46) * Math.max(0.85, s));
   ctx.font = `800 ${fontSize}px "Noto Sans Bengali", sans-serif`;
@@ -731,12 +873,15 @@ function drawOutroCard(
   }
   ctx.restore();
 
-  // All 3 cartoon friends cheering together!
+  // All 3 cartoon friends cheering together with staggered spring entrances!
   const baseY = h * (isPortrait ? 0.84 : 0.88);
   const cs = (isPortrait ? 104 : 112) * s;
-  drawCharacter(ctx, w * 0.3, baseY, cs, CHARACTER_MAP.mina, 'cheer', t + 0.3, o, lw);
-  drawCharacter(ctx, w * 0.5, baseY + 6 * s, cs * 1.08, CHARACTER_MAP.rafi, 'cheer', t, o, lw);
-  drawCharacter(ctx, w * 0.7, baseY, cs, CHARACTER_MAP.dadu, 'cheer', t + 0.6, o, lw);
+  const offM = useMotion ? (1 - springProgress(t, MOTION_THEME.springs.bouncy, staggerDelaySec(0, 5))) * 56 * s : 0;
+  const offR = useMotion ? (1 - springProgress(t, MOTION_THEME.springs.bouncy, staggerDelaySec(1, 5))) * 56 * s : 0;
+  const offD = useMotion ? (1 - springProgress(t, MOTION_THEME.springs.bouncy, staggerDelaySec(2, 5))) * 56 * s : 0;
+  drawCharacter(ctx, w * 0.3, baseY + offM, cs, CHARACTER_MAP.mina, 'cheer', t + 0.3, o, lw);
+  drawCharacter(ctx, w * 0.5, baseY + 6 * s + offR, cs * 1.08, CHARACTER_MAP.rafi, 'cheer', t, o, lw);
+  drawCharacter(ctx, w * 0.7, baseY + offD, cs, CHARACTER_MAP.dadu, 'cheer', t + 0.6, o, lw);
 }
 
 /**
@@ -747,21 +892,20 @@ function drawCompareOverlay(
   compare: CompareData,
   w: number,
   h: number,
-  lineElapsed: number
+  lineElapsed: number,
+  lineDur = 4.0,
+  useMotion = true
 ) {
   const s = getScale(w, h);
   const isPortrait = h > w;
-  const enter = Math.max(0, Math.min(1, lineElapsed / 0.35));
-  const ease = 1 - Math.pow(1 - enter, 3);
   const gap = 16 * s;
   const totalW = isPortrait ? w * 0.9 : w * 0.66;
   const cardW = (totalW - gap) * 0.5;
   const cardH = (isPortrait ? 132 : 122) * s;
-  const startX = isPortrait ? (w - totalW) * 0.5 : (w - totalW) * 0.5;
+  const startX = (w - totalW) * 0.5;
   const cardY = isPortrait ? h * 0.24 : h * 0.16;
 
   ctx.save();
-  ctx.globalAlpha = ease;
 
   const drawSide = (
     x: number,
@@ -770,9 +914,25 @@ function drawCompareOverlay(
     bg: string,
     border: string,
     badge: string,
-    slideDir: number
+    slideDir: number,
+    staggerIdx: number
   ) => {
-    const sx = x + slideDir * (1 - ease) * 60 * s;
+    const m = useMotion
+      ? computeEnterExitMotion(lineElapsed, lineDur, {
+          delayFrames: staggerIdx * MOTION_THEME.frames.stagger,
+          enterFrames: MOTION_THEME.frames.enter,
+          exitFrames: MOTION_THEME.frames.exit,
+          slidePx: 22,
+          startScale: 0.9,
+          springPreset: MOTION_THEME.springs.snappy,
+        })
+      : { opacity: easeOutCubic(lineElapsed / 0.35), scale: 1, offsetY: 0, exitFactor: 0, breatheY: 0, breatheScale: 1 };
+    const sx = x + slideDir * (1 - clamp01(m.opacity)) * 56 * s;
+    ctx.save();
+    ctx.globalAlpha = m.opacity;
+    ctx.translate(sx + cardW * 0.5, cardY + cardH * 0.5 + m.offsetY);
+    ctx.scale(m.scale, m.scale);
+    ctx.translate(-(sx + cardW * 0.5), -(cardY + cardH * 0.5));
     ctx.fillStyle = bg;
     ctx.strokeStyle = border;
     ctx.lineWidth = Math.max(2.5, 3.2 * s);
@@ -800,6 +960,7 @@ function drawCompareOverlay(
       const ly = cardY + 78 * s + (idx - (bodyLines.length - 1) * 0.5) * lh;
       ctx.fillText(ln, sx + cardW * 0.5, ly, cardW - 24 * s);
     });
+    ctx.restore();
   };
 
   drawSide(
@@ -809,7 +970,8 @@ function drawCompareOverlay(
     'rgba(127, 29, 29, 0.9)',
     '#f43f5e',
     '✕',
-    -1
+    -1,
+    0
   );
   drawSide(
     startX + cardW + gap,
@@ -818,24 +980,40 @@ function drawCompareOverlay(
     'rgba(6, 78, 59, 0.92)',
     '#10b981',
     '✓',
+    1,
     1
   );
 
-  // Center VS pill
+  // Center VS pill with bouncy staggered spring entrance
+  const vsM = useMotion
+    ? computeEnterExitMotion(lineElapsed, lineDur, {
+        delayFrames: 2 * MOTION_THEME.frames.stagger,
+        enterFrames: MOTION_THEME.frames.fastEnter,
+        exitFrames: MOTION_THEME.frames.exit,
+        slidePx: 0,
+        startScale: 0.4,
+        springPreset: MOTION_THEME.springs.bouncy,
+      })
+    : { opacity: 1, scale: 1, offsetY: 0, exitFactor: 0, breatheY: 0, breatheScale: 1 };
   const vx = startX + cardW + gap * 0.5;
   const vy = cardY + cardH * 0.5;
+  ctx.save();
+  ctx.globalAlpha = vsM.opacity;
+  ctx.translate(vx, vy + vsM.offsetY);
+  ctx.scale(vsM.scale, vsM.scale);
   ctx.fillStyle = '#facc15';
   ctx.strokeStyle = '#0f172a';
   ctx.lineWidth = Math.max(2, 2.5 * s);
   ctx.beginPath();
-  ctx.arc(vx, vy, 20 * s, 0, Math.PI * 2);
+  ctx.arc(0, 0, 20 * s, 0, Math.PI * 2);
   ctx.fill();
   ctx.stroke();
   ctx.fillStyle = '#0f172a';
   ctx.font = `900 ${Math.max(12, Math.round(15 * s))}px "Noto Sans Bengali", sans-serif`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText('VS', vx, vy + 1);
+  ctx.fillText('VS', 0, 1);
+  ctx.restore();
 
   ctx.restore();
 }
@@ -848,7 +1026,10 @@ function drawFlowChartOverlay(
   steps: string[],
   w: number,
   h: number,
-  lineProgress: number
+  lineProgress: number,
+  lineElapsed = 0.5,
+  lineDur = 4.0,
+  useMotion = true
 ) {
   const cleanSteps = steps.map((st) => st.trim()).filter(Boolean).slice(0, 4);
   if (cleanSteps.length < 2) return;
@@ -868,6 +1049,22 @@ function drawFlowChartOverlay(
     const px = startX + idx * (pillW + arrowW);
     const isLit = idx <= activeStep;
     const isCurrent = idx === activeStep;
+    const m = useMotion
+      ? computeEnterExitMotion(lineElapsed, lineDur, {
+          delayFrames: idx * MOTION_THEME.frames.stagger,
+          enterFrames: MOTION_THEME.frames.fastEnter,
+          exitFrames: MOTION_THEME.frames.exit,
+          slidePx: 18,
+          startScale: 0.84,
+          springPreset: MOTION_THEME.springs.snappy,
+        })
+      : { opacity: 1, scale: 1, offsetY: 0, exitFactor: 0, breatheY: 0, breatheScale: 1 };
+
+    ctx.save();
+    ctx.globalAlpha = m.opacity;
+    ctx.translate(px + pillW * 0.5, barY + pillH * 0.5 + m.offsetY);
+    const currentBoost = isCurrent && useMotion ? 1.05 : 1.0;
+    ctx.scale(m.scale * currentBoost, m.scale * currentBoost);
 
     ctx.fillStyle = isCurrent
       ? '#f59e0b'
@@ -877,7 +1074,7 @@ function drawFlowChartOverlay(
     ctx.strokeStyle = isCurrent ? '#fef08a' : isLit ? '#5eead4' : 'rgba(255,255,255,0.35)';
     ctx.lineWidth = Math.max(2, (isCurrent ? 3 : 2) * s);
     ctx.beginPath();
-    ctx.roundRect(px, barY, pillW, pillH, 14 * s);
+    ctx.roundRect(-pillW * 0.5, -pillH * 0.5, pillW, pillH, 14 * s);
     ctx.fill();
     ctx.stroke();
 
@@ -885,14 +1082,18 @@ function drawFlowChartOverlay(
     ctx.font = `800 ${Math.max(13, Math.round(17 * s))}px "Noto Sans Bengali", sans-serif`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(step, px + pillW * 0.5, barY + pillH * 0.52, pillW - 14 * s);
+    ctx.fillText(step, 0, pillH * 0.02, pillW - 14 * s);
+    ctx.restore();
 
     if (idx < cleanSteps.length - 1) {
       const ax = px + pillW + arrowW * 0.5;
       const ay = barY + pillH * 0.5;
+      ctx.save();
+      ctx.globalAlpha = m.opacity;
       ctx.fillStyle = idx < activeStep ? '#fde047' : 'rgba(255,255,255,0.6)';
       ctx.font = `900 ${Math.max(15, Math.round(22 * s))}px sans-serif`;
       ctx.fillText('→', ax, ay + 1);
+      ctx.restore();
     }
   });
   ctx.restore();
@@ -908,21 +1109,37 @@ function drawCustomPhotoCard(
   h: number,
   lineElapsed: number,
   lineProgress: number,
-  hasCameo: boolean
+  hasCameo: boolean,
+  lineDur = 4.0,
+  useMotion = true
 ) {
   if (!img.complete || img.naturalWidth === 0) return;
   const s = getScale(w, h);
   const isPortrait = h > w;
-  const enter = Math.max(0, Math.min(1, lineElapsed / 0.32));
-  const ease = 1 - Math.pow(1 - enter, 3);
+  const m = useMotion
+    ? computeEnterExitMotion(lineElapsed, lineDur, {
+        enterFrames: MOTION_THEME.frames.enter,
+        exitFrames: MOTION_THEME.frames.exit,
+        slidePx: 26,
+        startScale: 0.88,
+        springPreset: MOTION_THEME.springs.smooth,
+      })
+    : (() => {
+        const enter = clamp01(lineElapsed / 0.32);
+        const ease = easeOutCubic(enter);
+        return { opacity: ease, scale: 1, offsetY: (1 - ease) * -28 * s, exitFactor: 0, breatheY: 0, breatheScale: 1 };
+      })();
 
   const boxW = isPortrait ? w * 0.62 : w * 0.34;
   const boxH = boxW * 0.68;
   const boxX = isPortrait ? (w - boxW) * 0.5 : hasCameo ? w * 0.08 : w * 0.58;
-  const boxY = (isPortrait ? h * 0.21 : h * 0.17) + (1 - ease) * -28 * s;
+  const boxY = isPortrait ? h * 0.21 : h * 0.17;
 
   ctx.save();
-  ctx.globalAlpha = ease;
+  ctx.globalAlpha = m.opacity;
+  ctx.translate(boxX + boxW * 0.5, boxY + boxH * 0.5 + m.offsetY);
+  ctx.scale(m.scale, m.scale);
+  ctx.translate(-(boxX + boxW * 0.5), -(boxY + boxH * 0.5));
 
   // Soft shadow
   ctx.fillStyle = 'rgba(15, 23, 42, 0.35)';
@@ -930,7 +1147,7 @@ function drawCustomPhotoCard(
   ctx.roundRect(boxX + 6 * s, boxY + 8 * s, boxW, boxH, 20 * s);
   ctx.fill();
 
-  // Clip & draw image with gentle Ken Burns zoom
+  // Clip & draw image with true eased Ken Burns (scale 1.0 -> 1.08 + gentle pan!)
   ctx.save();
   ctx.beginPath();
   ctx.roundRect(boxX, boxY, boxW, boxH, 18 * s);
@@ -947,10 +1164,23 @@ function drawCustomPhotoCard(
     dw = boxW;
     dh = boxW / imgRatio;
   }
-  const zoom = 1 + lineProgress * 0.08;
+  const zoom = interpolateClamped(
+    lineProgress,
+    0,
+    1,
+    MOTION_THEME.kenBurns.startScale,
+    MOTION_THEME.kenBurns.endScale,
+    easeInOutQuart
+  );
+  const panX = useMotion
+    ? interpolateClamped(lineProgress, 0, 1, -boxW * MOTION_THEME.kenBurns.panXRatio, boxW * MOTION_THEME.kenBurns.panXRatio, easeInOutQuart)
+    : 0;
+  const panY = useMotion
+    ? interpolateClamped(lineProgress, 0, 1, -boxH * MOTION_THEME.kenBurns.panYRatio, boxH * MOTION_THEME.kenBurns.panYRatio, easeInOutQuart)
+    : 0;
   dw *= zoom;
   dh *= zoom;
-  ctx.drawImage(img, boxX + (boxW - dw) * 0.5, boxY + (boxH - dh) * 0.5, dw, dh);
+  ctx.drawImage(img, boxX + (boxW - dw) * 0.5 + panX, boxY + (boxH - dh) * 0.5 + panY, dw, dh);
   ctx.restore();
 
   // Crisp white border frame
@@ -983,7 +1213,8 @@ function drawQuizCard(
   h: number,
   t: number,
   quiz: QuizData,
-  theme: ThemeConfig
+  theme: ThemeConfig,
+  useMotion = true
 ) {
   const s = getScale(w, h);
   const lw = getOutlineWidth(w, h);
@@ -991,7 +1222,20 @@ function drawQuizCard(
   const reveal = t >= 2.55;
   const countdownP = Math.max(0, Math.min(1, t / 2.55));
 
-  fillSky(ctx, w, h, '#0f172a', '#0f766e');
+  if (useMotion) {
+    drawAnimatedBgMesh(
+      ctx,
+      w,
+      h,
+      t,
+      '#0f172a',
+      '#0f766e',
+      'rgba(250, 204, 21, 0.18)',
+      'rgba(45, 212, 191, 0.22)'
+    );
+  } else {
+    fillSky(ctx, w, h, '#0f172a', '#0f766e');
+  }
 
   for (let i = 0; i < 8; i++) {
     drawStar(
@@ -1043,6 +1287,24 @@ function drawQuizCard(
     const oy = firstY + i * (optH + optGap);
     const ox = (w - optW) * 0.5;
     const isCorrect = i === quiz.correctIndex;
+    const mOpt = useMotion
+      ? computeEnterExitMotion(t, QUIZ_DURATION, {
+          delayFrames: (i + 1) * MOTION_THEME.frames.stagger,
+          enterFrames: MOTION_THEME.frames.fastEnter,
+          exitFrames: MOTION_THEME.frames.exit,
+          slidePx: 22,
+          startScale: 0.9,
+          springPreset: MOTION_THEME.springs.snappy,
+          enableBreathe: false,
+        })
+      : { opacity: 1, scale: 1, offsetY: 0, exitFactor: 0, breatheY: 0, breatheScale: 1 };
+
+    ctx.save();
+    ctx.globalAlpha = mOpt.opacity;
+    ctx.translate(ox + optW * 0.5, oy + optH * 0.5 + mOpt.offsetY);
+    const revealPop = reveal && isCorrect && useMotion ? 1.04 : 1.0;
+    ctx.scale(mOpt.scale * revealPop, mOpt.scale * revealPop);
+    ctx.translate(-(ox + optW * 0.5), -(oy + optH * 0.5));
 
     ctx.fillStyle = reveal
       ? isCorrect
@@ -1075,6 +1337,7 @@ function drawQuizCard(
       ctx.textAlign = 'right';
       ctx.fillText('✓', ox + optW - 22 * s, oy + optH * 0.52);
     }
+    ctx.restore();
   });
 
   // Countdown bar at bottom
@@ -1237,6 +1500,8 @@ export function renderVideoFrame(opts: RenderFrameOptions): number {
     return -1;
   }
 
+  const useMotion = postSettings.motionGraphics !== false;
+
   // 1) INTRO TITLE / 3-SECOND VIRAL HOOK CARD
   if (introDur > 0 && t < introDur) {
     drawIntroCard(
@@ -1248,8 +1513,12 @@ export function renderVideoFrame(opts: RenderFrameOptions): number {
       postSettings.hookText || '',
       postSettings.channelName,
       theme,
-      defaultCharacter
+      defaultCharacter,
+      useMotion
     );
+    if (useMotion) {
+      drawFilmGrainAndVignette(ctx, w, h, t, false);
+    }
     drawTopProgressBar(ctx, t / safeTotal, w, h, theme);
     return -1;
   }
@@ -1257,7 +1526,10 @@ export function renderVideoFrame(opts: RenderFrameOptions): number {
   // 2) QUIZ CARD (before Outro)
   const storyTime = t - introDur;
   if (storyTime >= storyDuration && quizDur > 0 && storyTime < storyDuration + quizDur && postSettings.quiz) {
-    drawQuizCard(ctx, w, h, storyTime - storyDuration, postSettings.quiz, theme);
+    drawQuizCard(ctx, w, h, storyTime - storyDuration, postSettings.quiz, theme, useMotion);
+    if (useMotion) {
+      drawFilmGrainAndVignette(ctx, w, h, t, false);
+    }
     drawTopProgressBar(ctx, t / safeTotal, w, h, theme);
     return lines.length - 1;
   }
@@ -1271,8 +1543,12 @@ export function renderVideoFrame(opts: RenderFrameOptions): number {
       storyTime - storyDuration - quizDur,
       postSettings.outroText,
       postSettings.channelName,
-      theme
+      theme,
+      useMotion
     );
+    if (useMotion) {
+      drawFilmGrainAndVignette(ctx, w, h, t, false);
+    }
     drawTopProgressBar(ctx, t / safeTotal, w, h, theme);
     return lines.length - 1;
   }
@@ -1314,10 +1590,10 @@ export function renderVideoFrame(opts: RenderFrameOptions): number {
   // Emotion-driven cinematic camera choreography + dynamic shot framing (wide / medium / closeup)
   const cam = getEmotionCamera(activeLine.emotion, activeIdx, lineProgress, t, w, h);
   const shotZoom = activeLine.shot === 'closeup' ? 0.085 : activeLine.shot === 'wide' ? -0.01 : 0.02;
-  const transDur = 0.55;
+  const transDur = useMotion ? MOTION_THEME.frames.transition / MOTION_THEME.fps : 0.55;
   const isTransitioning = activeIdx > 0 && lineElapsed < transDur;
-  const transP = isTransitioning ? Math.max(0, Math.min(1, lineElapsed / transDur)) : 1;
-  const smoothP = transP * transP * (3 - 2 * transP);
+  const transP = isTransitioning ? clamp01(lineElapsed / transDur) : 1;
+  const smoothP = useMotion ? easeInOutQuart(transP) : transP * transP * (3 - 2 * transP);
   const transStyle = TRANSITIONS[activeIdx % TRANSITIONS.length];
 
   const entryZoomBoost =
@@ -1413,7 +1689,11 @@ export function renderVideoFrame(opts: RenderFrameOptions): number {
     activeLine.sceneId === 'dna_genetics' ||
     activeLine.sceneId === 'science_lab' ||
     activeLine.sceneId === 'diagram_board';
-  drawMoodGrade(ctx, w, h, activeLine.emotion, isSciScene);
+  if (useMotion) {
+    drawCinematicColorGrade(ctx, w, h, activeLine.emotion, isSciScene);
+  } else {
+    drawMoodGrade(ctx, w, h, activeLine.emotion, isSciScene);
+  }
 
   // Mood-matched atmospheric particle overlay for lively, dynamic cinema feel
   drawAtmosphereParticles(ctx, w, h, t, activeLine.emotion);
@@ -1479,15 +1759,15 @@ export function renderVideoFrame(opts: RenderFrameOptions): number {
   // Optional user-uploaded real photo (cow/calf/poultry/lab slide) framed as PiP card!
   const customImg = customImages?.[activeLine.overrideKey];
   if (customImg) {
-    drawCustomPhotoCard(ctx, customImg, w, h, lineElapsed, lineProgress, hasCameo || showMainOnStage);
+    drawCustomPhotoCard(ctx, customImg, w, h, lineElapsed, lineProgress, hasCameo || showMainOnStage, lineDur, useMotion);
   }
 
   // Animated Comparison / Before–After Split-Screen Card
   if (activeLine.compare && (activeLine.compare.leftText || activeLine.compare.rightText)) {
-    drawCompareOverlay(ctx, activeLine.compare, w, h, lineElapsed);
+    drawCompareOverlay(ctx, activeLine.compare, w, h, lineElapsed, lineDur, useMotion);
   } else if (activeLine.flowSteps && activeLine.flowSteps.length >= 2) {
     // Animated Step Flow-Chart lighting up sequentially!
-    drawFlowChartOverlay(ctx, activeLine.flowSteps, w, h, lineProgress);
+    drawFlowChartOverlay(ctx, activeLine.flowSteps, w, h, lineProgress, lineElapsed, lineDur, useMotion);
   }
 
   // Floating science / DVM keyTerm explainer callout badge & step marker
@@ -1500,7 +1780,9 @@ export function renderVideoFrame(opts: RenderFrameOptions): number {
       h,
       lineElapsed,
       theme,
-      activeLine.stepLabel
+      activeLine.stepLabel,
+      lineDur,
+      useMotion
     );
   }
 
@@ -1543,7 +1825,9 @@ export function renderVideoFrame(opts: RenderFrameOptions): number {
       h,
       theme,
       lineElapsed,
-      activeLine.emotion
+      activeLine.emotion,
+      lineDur,
+      useMotion
     );
   } else {
     drawKaraokeSubtitle(
@@ -1554,8 +1838,15 @@ export function renderVideoFrame(opts: RenderFrameOptions): number {
       h,
       theme,
       lineElapsed,
-      activeLine.emotion
+      activeLine.emotion,
+      lineDur,
+      useMotion
     );
+  }
+
+  // Layer 5 — Cached subtle Film Grain + Radial Vignette on top of scene & graphics
+  if (useMotion) {
+    drawFilmGrainAndVignette(ctx, w, h, t, activeLine.emotion === 'suspense');
   }
 
   // Optional channel/page watermark
